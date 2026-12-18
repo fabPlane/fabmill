@@ -49,7 +49,7 @@ describe("release manifest", () => {
       expect(Object.keys(m.artifacts).sort()).toEqual([hostTarget(), "portable"].sort());
       const p = m.artifacts.portable!;
       expect(p.filename).toBe("fab-mill-portable.tar.gz");
-      expect(p.url).toBe("https://github.com/fabPlane/fab_mill/releases/download/v9.9.9/fab-mill-portable.tar.gz");
+      expect(p.url).toBe("https://github.com/fabPlane/fabmill/releases/download/v9.9.9/fab-mill-portable.tar.gz");
       expect(p.sha256).toBe(await sha256File(join(dir, p.filename)));
       expect(p.size).toBeGreaterThan(0);
       expect(p.entry).toBe("fab-mill.js");
