@@ -1,0 +1,17 @@
+{
+  "name": "@fab-mill/driver-lpkf",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "types": "./src/index.ts",
+  "dependencies": {
+    "@fab-mill/core": "workspace:*",
+    "@fab-mill/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@fab-mill/simulator": "workspace:*"
+  }
+}

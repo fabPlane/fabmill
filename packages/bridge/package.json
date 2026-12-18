@@ -1,0 +1,26 @@
+{
+  "name": "@fab-mill/bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "types": "./src/index.ts",
+  "dependencies": {
+    "@fab-mill/core": "workspace:*",
+    "@fab-mill/protocol": "workspace:*",
+    "@fab-mill/simulator": "workspace:*",
+    "@fab-mill/transport-serial": "workspace:*",
+    "@fab-mill/driver-grbl": "workspace:*",
+    "@fab-mill/driver-carvera": "workspace:*",
+    "@fab-mill/driver-lpkf": "workspace:*",
+    "@fab-mill/cam": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "hono": "^4.13.7",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@fab-mill/client": "workspace:*"
+  }
+}

@@ -1,0 +1,479 @@
+/**
+ * LpkfDriver: LPKF ProtoMat SMCU4-class machines (S43/S63/S103/...) over the PROVISIONAL SMCU4
+ * dialect. Framing and CRC are confirmed [C]; command semantics, handshake, replies, status
+ * word, spindle and tool change are inferred or placeholders and sit behind Smcu4Dialect.
+ * G-code programs are translated to telegrams (./translate). The controller works in machine
+ * coordinates; the work origin is kept host-side.
+ */
+import {
+  BaseDriver,
+  ToolError,
+  assertPointWithinTravel,
+  assertProgramWithinLimits,
+  sleep,
+  throwIfAborted,
+  type JogRequest,
+  type MachineDriver,
+  type RunOptions,
+  type Transport,
+} from "@fab-mill/core";
+import type { Capabilities, JobResult, MachineInfo, MachineStatus, OutputName, Travel, Vec3 } from "@fab-mill/protocol";
+import { LpkfPorts, WR, stepsToMm } from "./commands";
+import { provisionalSmcu4Dialect, type Smcu4Dialect, type Smcu4Reply, type Smcu4StatusBits } from "./dialect";
+import { smcu4Error, smcu4ErrorText } from "./errors";
+import { Smcu4Link } from "./link";
+import { SMCU4_MAX_PAYLOAD, joinPayload, packCommands } from "./telegram";
+import { GcodeTranslator, type TranslateStep } from "./translate";
+
+/** Known SMCU4 models: work area (mm) and spindle range. Values from public data sheets [I]. */
+export const LPKF_MODELS: Record<string, { travel: { x: number; y: number; z: number }; maxRpm: number; slots: number; maxFeed: number }> = {
+  S63: { travel: { x: 229, y: 305, z: 35 }, maxRpm: 60000, slots: 15, maxFeed: 9000 },
+  S103: { travel: { x: 229, y: 305, z: 35 }, maxRpm: 100000, slots: 15, maxFeed: 9000 },
+  S43: { travel: { x: 229, y: 305, z: 35 }, maxRpm: 40000, slots: 0, maxFeed: 9000 },
+};
+
+export interface LpkfDriverOptions {
+  /** Model key from LPKF_MODELS (default "S63"). */
+  model?: string;
+  /** Override the travel envelope (machine frame: X/Y from 0, Z from -z to 0). */
+  travel?: Travel;
+  /** Motor steps per mm (default 1000 = 1 µm/step) [I]. */
+  stepsPerMm?: number;
+  /** Keep-alive period in ms (default 10000; 0 disables). */
+  keepAliveMs?: number;
+  /** Background status poll period (default 1000; 0 disables). */
+  pollIntervalMs?: number;
+  /** Ack deadline per telegram (default 2000). */
+  ackTimeoutMs?: number;
+  /** Longest wait for motion to finish (default 1 h). */
+  idleTimeoutMs?: number;
+  /** Pulse the reset line on connect (no-op without setSignals). Default false. */
+  resetOnConnect?: boolean;
+  /** Dialect implementation (default provisionalSmcu4Dialect). */
+  dialect?: Smcu4Dialect;
+}
+
+interface RawStatus {
+  bits: Smcu4StatusBits;
+  mpos: Vec3;
+}
+
+export class LpkfDriver extends BaseDriver implements MachineDriver {
+  readonly id = "lpkf";
+  readonly dialect: Smcu4Dialect;
+  readonly link: Smcu4Link;
+  private readonly opts: Required<Omit<LpkfDriverOptions, "travel" | "dialect">> & { travel: Travel | undefined };
+  private origin: Vec3 = { x: 0, y: 0, z: 0 };
+  private keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private polling = false;
+  private connected = false;
+  private spindleRpm = 0;
+  private currentTool = 0;
+  private lastStatus: MachineStatus | null = null;
+  /** Every E<n> seen in any reply, in arrival order. */
+  private readonly errorLog: number[] = [];
+
+  constructor(
+    readonly transport: Transport,
+    options: LpkfDriverOptions = {},
+  ) {
+    super();
+    this.dialect = options.dialect ?? provisionalSmcu4Dialect;
+    this.opts = {
+      model: options.model ?? "S63",
+      travel: options.travel,
+      stepsPerMm: options.stepsPerMm ?? 1000,
+      keepAliveMs: options.keepAliveMs ?? 10_000,
+      pollIntervalMs: options.pollIntervalMs ?? 1000,
+      ackTimeoutMs: options.ackTimeoutMs ?? 2000,
+      idleTimeoutMs: options.idleTimeoutMs ?? 3_600_000,
+      resetOnConnect: options.resetOnConnect ?? false,
+    };
+    this.link = new Smcu4Link(transport, this.dialect, this.opts.ackTimeoutMs);
+  }
+
+  /** Host-side work origin (machine coordinates of work zero). */
+  get workOrigin(): Vec3 {
+    return { ...this.origin };
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Connection
+  // ---------------------------------------------------------------------------------------
+
+  async connect(opts: { signal?: AbortSignal } = {}): Promise<MachineInfo> {
+    if (!this.transport.isOpen) await this.transport.open();
+    this.link.start();
+    try {
+      if (this.opts.resetOnConnect) await this.dialect.resetPulse(this.transport);
+      throwIfAborted(opts.signal);
+      await this.exec(this.dialect.handshake());
+      this.connected = true;
+      this.machineInfo = {
+        driver: this.id,
+        model: `LPKF ProtoMat ${this.opts.model}`,
+        protocol: "lpkf-smcu4",
+        capabilities: this.buildCapabilities(),
+      };
+      await this.status();
+      this.startTimers();
+      return this.machineInfo;
+    } catch (err) {
+      this.teardown();
+      throw err;
+    }
+  }
+
+  async disconnect(): Promise<void> {
+    this.teardown();
+    if (this.transport.isOpen) await this.transport.close();
+  }
+
+  private teardown(): void {
+    this.stopTimers();
+    this.connected = false;
+    this.link.stop();
+  }
+
+  private buildCapabilities(): Capabilities {
+    const m = LPKF_MODELS[this.opts.model.toUpperCase()] ?? LPKF_MODELS.S63!;
+    const travel: Travel = this.opts.travel ?? {
+      x: { min: 0, max: m.travel.x },
+      y: { min: 0, max: m.travel.y },
+      z: { min: -m.travel.z, max: 0 },
+    };
+    const spm = this.opts.stepsPerMm;
+    return {
+      axes: ["x", "y", "z"],
+      travel,
+      stepsPerMm: { x: spm, y: spm, z: spm },
+      hasAtc: m.slots > 0,
+      toolSlots: m.slots,
+      hasSurfaceProbe: false,
+      hasToolSetter: false,
+      hasAutolevel: false,
+      hasCamera: false,
+      hasVacuum: true,
+      hasAirBlast: false,
+      hasLight: false,
+      spindle: { minRpm: 0, maxRpm: m.maxRpm },
+      maxFeedMmMin: m.maxFeed,
+      flags: ["lpkf-smcu4", "provisional-dialect", "host-side-work-origin"],
+    };
+  }
+
+  private startTimers(): void {
+    this.stopTimers();
+    const unref = (t: unknown) => (t as { unref?: () => void }).unref?.();
+    if (this.opts.keepAliveMs > 0) {
+      this.keepAliveTimer = setInterval(() => {
+        if (!this.connected) return;
+        this.exec([this.dialect.keepAlive()]).catch((e: unknown) =>
+          this.emit({ type: "message", level: "warn", text: `keep-alive failed: ${(e as Error).message}` }),
+        );
+      }, this.opts.keepAliveMs);
+      unref(this.keepAliveTimer);
+    }
+    if (this.opts.pollIntervalMs > 0) {
+      this.pollTimer = setInterval(() => {
+        if (!this.connected || this.polling) return;
+        this.polling = true;
+        this.status()
+          .catch(() => undefined)
+          .finally(() => (this.polling = false));
+      }, this.opts.pollIntervalMs);
+      unref(this.pollTimer);
+    }
+  }
+
+  /** Stop keep-alive and status poll timers (also done by disconnect()). */
+  stopTimers(): void {
+    if (this.keepAliveTimer) clearInterval(this.keepAliveTimer);
+    if (this.pollTimer) clearInterval(this.pollTimer);
+    this.keepAliveTimer = null;
+    this.pollTimer = null;
+  }
+
+  private assertConnected(): void {
+    if (!this.connected) throw new ToolError("precondition", "lpkf: not connected");
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Telegram exchange
+  // ---------------------------------------------------------------------------------------
+
+  /** Send commands (packed into ≤255-char payloads) and return all reply tokens. */
+  private async send(commands: string[]): Promise<Smcu4Reply[]> {
+    const tokens: Smcu4Reply[] = [];
+    for (const payload of packCommands(commands, SMCU4_MAX_PAYLOAD)) {
+      const r = await this.link.request(payload);
+      for (const t of r.tokens) {
+        if (t.kind === "error") this.recordError(t.code);
+        tokens.push(t);
+      }
+    }
+    return tokens;
+  }
+
+  /** Like send(), but throws the first E<n> in the replies. */
+  private async exec(commands: string[]): Promise<Smcu4Reply[]> {
+    const tokens = await this.send(commands);
+    const e = tokens.find((t) => t.kind === "error");
+    if (e && e.kind === "error") throw smcu4Error(e.code, commands.join(";").slice(0, 80));
+    return tokens;
+  }
+
+  private recordError(code: number): void {
+    this.errorLog.push(code);
+    if (code >= 100) this.emit({ type: "alarm", code: `E${code}`, message: smcu4ErrorText(code) });
+    else this.emit({ type: "message", level: "error", text: `LPKF E${code}: ${smcu4ErrorText(code)}` });
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Status
+  // ---------------------------------------------------------------------------------------
+
+  private async rawStatus(): Promise<RawStatus> {
+    const tokens = await this.send(this.dialect.statusQuery());
+    let word = 0;
+    const mpos: Vec3 = { x: 0, y: 0, z: 0 };
+    const scale = { stepsPerMm: this.opts.stepsPerMm };
+    for (const t of tokens) {
+      if (t.kind === "status") word = t.word;
+      else if (t.kind === "position") {
+        const v = stepsToMm(t.steps, scale);
+        if (t.axis === 1) mpos.x = v;
+        else if (t.axis === 2) mpos.y = v;
+        else if (t.axis === 3) mpos.z = v;
+      }
+    }
+    return { bits: this.dialect.parseStatusWord(word), mpos };
+  }
+
+  async status(): Promise<MachineStatus> {
+    if (!this.transport.isOpen) {
+      return { state: "disconnected", mpos: { x: 0, y: 0, z: 0 }, wpos: { x: 0, y: 0, z: 0 }, feed: 0, spindleRpm: 0 };
+    }
+    const { bits, mpos } = await this.rawStatus();
+    const o = this.origin;
+    const status: MachineStatus = {
+      state: bits.alarm ? "alarm" : bits.busy ? "run" : "idle",
+      rawState: `OS${bits.raw}`,
+      mpos,
+      wpos: { x: mpos.x - o.x, y: mpos.y - o.y, z: mpos.z - o.z },
+      feed: 0,
+      spindleRpm: bits.spindle ? this.spindleRpm : 0,
+      tool: this.currentTool,
+      outputs: { vacuum: bits.vacuum },
+      ...(bits.alarm ? { alarm: "controller reports an error/alarm state [U]" } : {}),
+    };
+    this.lastStatus = status;
+    this.emit({ type: "status", status });
+    return status;
+  }
+
+  /** Poll the status word until the machine is not busy (fails on the alarm bit). */
+  async waitForIdle(signal?: AbortSignal): Promise<Vec3> {
+    const deadline = Date.now() + this.opts.idleTimeoutMs;
+    for (;;) {
+      throwIfAborted(signal);
+      const s = await this.rawStatus();
+      if (s.bits.alarm) throw new ToolError("precondition", "LPKF: machine reports alarm");
+      if (!s.bits.busy) return s.mpos;
+      if (Date.now() > deadline) throw new ToolError("unavailable", "LPKF: timed out waiting for motion to finish");
+      await sleep(20, signal);
+    }
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Machine actions
+  // ---------------------------------------------------------------------------------------
+
+  /** Raw SMCU4 payload (commands separated by ";"); returns the reply tokens as text. */
+  async sendCommand(line: string): Promise<string[]> {
+    this.assertConnected();
+    const cmds = line.split(";").map((c) => c.trim()).filter(Boolean);
+    const tokens = await this.exec(cmds);
+    return tokens.map((t) => {
+      switch (t.kind) {
+        case "status":
+          return `OS${t.word}`;
+        case "position":
+          return `ON${t.axis},${t.steps}`;
+        case "port":
+          return `RD${t.port},${t.value}`;
+        case "error":
+          return `E${t.code}`;
+        case "other":
+          return t.text;
+      }
+    });
+  }
+
+  async home(): Promise<void> {
+    this.assertConnected();
+    await this.exec(this.dialect.home());
+    await this.waitForIdle();
+  }
+
+  async unlock(): Promise<void> {
+    this.assertConnected();
+    await this.exec(this.dialect.unlock());
+  }
+
+  async jog(req: JogRequest): Promise<void> {
+    this.assertConnected();
+    if (!(req.feed > 0)) throw new ToolError("invalid_args", "jog feed must be > 0");
+    const axes = (["x", "y", "z"] as const).filter((a) => req[a] !== undefined);
+    if (axes.length === 0) return;
+    const { mpos } = await this.rawStatus();
+    const target = { ...mpos };
+    for (const a of axes) target[a] = req.mode === "absolute" ? req[a]! : mpos[a] + req[a]!;
+    assertPointWithinTravel(target, this.capabilities().travel);
+    const tr = this.translator(mpos);
+    const steps = [...tr.prelude(), ...tr.translate(`G53 G1 X${target.x} Y${target.y} Z${target.z} F${req.feed}`)];
+    await this.exec(cmdsOf(steps));
+    await this.waitForIdle();
+  }
+
+  async setWorkOrigin(axes: Partial<Vec3>): Promise<void> {
+    this.assertConnected();
+    const { mpos } = await this.rawStatus();
+    for (const a of ["x", "y", "z"] as const) {
+      const v = axes[a];
+      if (v !== undefined) this.origin[a] = mpos[a] - v;
+    }
+  }
+
+  async toolChange(tool: number): Promise<void> {
+    this.assertConnected();
+    if (!Number.isInteger(tool)) throw new ToolError("invalid_args", "tool must be an integer");
+    await this.exec(this.dialect.toolChange(tool));
+    await this.waitForIdle();
+    this.currentTool = tool;
+  }
+
+  async spindle(rpm: number): Promise<void> {
+    this.assertConnected();
+    if (rpm < 0 || !Number.isFinite(rpm)) throw new ToolError("invalid_args", "rpm must be >= 0");
+    await this.exec(this.dialect.spindle(rpm));
+    this.spindleRpm = rpm;
+  }
+
+  async setOutput(name: OutputName, on: boolean): Promise<void> {
+    this.assertConnected();
+    if (name !== "vacuum") throw new ToolError("unavailable", `LPKF has no "${name}" output`);
+    await this.exec([WR(LpkfPorts.VACUUM, on ? 1 : 0)]);
+  }
+
+  async feedHold(): Promise<void> {
+    await this.exec(this.dialect.feedHold());
+  }
+
+  async resume(): Promise<void> {
+    await this.exec(this.dialect.resume());
+  }
+
+  async abort(): Promise<void> {
+    await this.exec(this.dialect.abort());
+    this.spindleRpm = 0;
+  }
+
+  // ---------------------------------------------------------------------------------------
+  // Programs
+  // ---------------------------------------------------------------------------------------
+
+  private translator(pos: Vec3): GcodeTranslator {
+    return new GcodeTranslator({
+      dialect: this.dialect,
+      stepsPerMm: this.opts.stepsPerMm,
+      origin: this.origin,
+      pos,
+      tool: this.currentTool,
+      spindleRpm: this.spindleRpm,
+    });
+  }
+
+  async runProgram(lines: string[], opts: RunOptions = {}): Promise<JobResult> {
+    this.assertConnected();
+    const started = Date.now();
+    // Pre-flight 1: every line must translate (unsupported codes fail before anything is sent).
+    const dry = this.translator(this.lastStatus?.mpos ?? { x: 0, y: 0, z: 0 });
+    lines.forEach((l) => dry.translate(l));
+    // Pre-flight 2: soft limits with the host-side origin as the work offset.
+    if (!opts.skipLimitCheck) assertProgramWithinLimits(lines, this.capabilities().travel, { workOffset: this.origin });
+    throwIfAborted(opts.signal);
+
+    const total = lines.length;
+    const signal = opts.signal;
+    const errors: string[] = [];
+    const errBase = this.errorLog.length;
+    let sent = 0;
+    let cancelled = false;
+    const progress = () => {
+      const fraction = total === 0 ? 1 : sent / total;
+      opts.onProgress?.({ fraction, linesSent: sent, linesTotal: total });
+      if (opts.jobId) this.emit({ type: "progress", jobId: opts.jobId, fraction });
+    };
+    const checkErrors = () => {
+      const fresh = this.errorLog.slice(errBase);
+      if (fresh.length) throw smcu4Error(fresh[0]!, "during job");
+    };
+
+    let lastTranslator: GcodeTranslator | null = null;
+    try {
+      const { mpos } = await this.rawStatus();
+      const tr = this.translator(mpos);
+      lastTranslator = tr;
+      let batch: string[] = cmdsOf(tr.prelude());
+      let batchLen = joinPayload(batch).length;
+      let linesInBatch = 0;
+      const flush = async () => {
+        if (batch.length) await this.send(batch);
+        batch = [];
+        batchLen = 0;
+        sent += linesInBatch;
+        linesInBatch = 0;
+        checkErrors();
+        progress();
+      };
+      for (const line of lines) {
+        throwIfAborted(signal);
+        for (const step of tr.translate(line)) {
+          if (step.kind === "cmd") {
+            const len = step.command.length + 1;
+            if (batchLen + len > SMCU4_MAX_PAYLOAD) await flush();
+            batch.push(step.command);
+            batchLen += len;
+          } else if (step.kind === "sync") {
+            await flush();
+            tr.resync(await this.waitForIdle(signal));
+          } else if (step.kind === "dwell") {
+            await sleep(step.ms, signal);
+          } else {
+            this.emit({ type: "message", level: "warn", text: step.text });
+          }
+        }
+        linesInBatch++;
+        this.currentTool = tr.machine.tool;
+        this.spindleRpm = tr.machine.spindleRpm;
+      }
+      await flush();
+      await this.waitForIdle(signal);
+      checkErrors();
+    } catch (err) {
+      if (err instanceof ToolError && err.code === "cancelled") cancelled = true;
+      else errors.push(err instanceof Error ? err.message : String(err));
+    } finally {
+      // G10 inside the program updates the host-side origin (even if the job stopped early).
+      if (lastTranslator) Object.assign(this.origin, lastTranslator.origin);
+    }
+    if (cancelled) await this.exec(this.dialect.abort()).catch(() => undefined);
+    return { ok: errors.length === 0 && !cancelled, linesSent: sent, linesTotal: total, errors, cancelled, durationMs: Date.now() - started };
+  }
+}
+
+function cmdsOf(steps: TranslateStep[]): string[] {
+  return steps.flatMap((s) => (s.kind === "cmd" ? [s.command] : []));
+}

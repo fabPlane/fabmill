@@ -1,0 +1,11 @@
+{
+  "name": "@fab-mill/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "types": "./src/index.ts",
+  "dependencies": { "@fab-mill/protocol": "workspace:*", "zod": "4.6.7" }
+}

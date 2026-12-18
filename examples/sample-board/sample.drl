@@ -1,0 +1,17 @@
+M48
+; fab_mill sample board drill file (metric)
+METRIC,TZ
+T1C0.800
+T2C1.000
+%
+G90
+G05
+T1
+X5.0Y5.0
+X5.0Y20.0
+X35.0Y5.0
+X35.0Y20.0
+T2
+X20.0Y20.0
+X22.54Y20.0
+M30
