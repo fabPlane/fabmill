@@ -1,0 +1,21 @@
+{
+  "name": "@fab-mill/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "types": "./src/index.ts",
+  "scripts": {
+    "start": "bun run src/main.ts"
+  },
+  "dependencies": {
+    "@fab-mill/bridge": "workspace:*",
+    "@fab-mill/cam": "workspace:*",
+    "@fab-mill/pipeline": "workspace:*",
+    "@fab-mill/protocol": "workspace:*",
+    "@fab-mill/simulator": "workspace:*",
+    "hono": "^4.13.7"
+  }
+}

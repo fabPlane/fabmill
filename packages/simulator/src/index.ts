@@ -1,0 +1,22 @@
+/** @fab-mill/simulator: a clean-room virtual desktop PCB mill with vendor wire protocols. */
+export * from "./presets";
+export * from "./world";
+export * from "./placement";
+export * from "./heightmap";
+export * from "./motion";
+export * from "./errors";
+export * from "./trace";
+export * from "./machine";
+export * from "./host";
+export * from "./simulator";
+export * from "./summary";
+export * from "./svg";
+export * from "./run";
+export * from "./format";
+export * from "./tcp-server";
+export * from "./protocols/session";
+export * from "./protocols/grbl";
+export * from "./protocols/carvera";
+export * from "./protocols/makera-frame";
+export * from "./protocols/lpkf";
+export { main } from "./cli";

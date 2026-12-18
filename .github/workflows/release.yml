@@ -1,0 +1,114 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to (re)publish, e.g. v0.1.0. Leave empty to only build the archives."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.event_name == 'push' && github.ref_name || inputs.tag || github.run_id }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event_name == 'push' && github.ref_name || inputs.tag }}
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - target: darwin-arm64
+            runner: macos-latest
+            kind: native
+          - target: linux-x64
+            runner: ubuntu-latest
+            kind: native
+          - target: portable
+            runner: ubuntu-latest
+            kind: portable
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG || github.ref }}
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Test
+        if: matrix.kind == 'native'
+        run: bun test
+
+      - name: Build and smoke-test ${{ matrix.target }} archive
+        shell: bash
+        run: |
+          V="${TAG#v}"
+          bun scripts/build-release.ts build --target "${{ matrix.kind }}" --out dist/release ${V:+--version "$V"}
+          test -f "dist/release/fab-mill-${{ matrix.target }}.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fab-mill-${{ matrix.target }}
+          path: dist/release/fab-mill-${{ matrix.target }}.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: publish GitHub Release
+    needs: build
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.tag != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fab-mill-*
+          path: release
+          merge-multiple: true
+
+      - name: Generate manifest.json
+        run: |
+          bun scripts/build-release.ts manifest --dir release --tag "$TAG" --repo "${{ github.repository }}" --out release/manifest.json
+          cat release/manifest.json
+          ls -l release
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release/*.tar.gz release/manifest.json --clobber
+          else
+            gh release create "$TAG" release/*.tar.gz release/manifest.json \
+              --verify-tag --title "fab_mill $TAG" --generate-notes
+          fi

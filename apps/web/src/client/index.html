@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>fab_mill — PCB mill studio</title>
+    <link rel="stylesheet" href="/app.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+          <circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.5" />
+          <path d="M16 6v20M6 16h20" stroke="currentColor" stroke-width="2" />
+          <circle cx="16" cy="16" r="4" fill="currentColor" />
+        </svg>
+        <span class="brand-name">fab_mill</span>
+        <span class="brand-sub">PCB mill studio</span>
+      </div>
+      <div class="job" id="jobTitle"><span class="muted">No board loaded</span></div>
+      <div class="actions">
+        <label class="field inline">
+          <span>Machine</span>
+          <select id="preset"></select>
+        </label>
+        <button id="runBtn" class="btn primary" disabled>Run CAM + simulation</button>
+        <a id="downloadBtn" class="btn" aria-disabled="true">⤓ G-code</a>
+      </div>
+    </header>
+
+    <main class="layout">
+      <aside class="panel left">
+        <section class="card">
+          <h2>Board files</h2>
+          <div id="drop" class="dropzone" tabindex="0">
+            <div class="drop-title">Drop Gerber + drill files, a folder or a .zip</div>
+            <div class="drop-sub">F_Cu · Edge_Cuts · PTH / NPTH drills (other layers are ignored)</div>
+            <div class="row">
+              <button id="pickFiles" class="btn small">Choose files…</button>
+              <button id="pickFolder" class="btn small">Choose folder…</button>
+            </div>
+            <input type="file" id="fileInput" multiple hidden />
+            <input type="file" id="folderInput" webkitdirectory multiple hidden />
+          </div>
+          <div class="samples-head">Samples</div>
+          <div id="samples" class="samples"></div>
+          <ul id="fileList" class="files"></ul>
+        </section>
+
+        <section class="card">
+          <h2>CAM settings</h2>
+          <div class="grid2">
+            <label class="field"><span>Isolation tool ⌀ (mm)</span><input id="optTool" type="number" step="0.01" min="0.05" value="0.2" /></label>
+            <label class="field"><span>Isolation depth (mm)</span><input id="optDepth" type="number" step="0.01" min="0.01" value="0.05" /></label>
+            <label class="field"><span>Isolation passes</span><input id="optPasses" type="number" step="1" min="1" max="8" value="2" /></label>
+            <label class="field"><span>Outline tool ⌀ (mm)</span><input id="optOutline" type="number" step="0.1" min="0.3" value="1.0" /></label>
+          </div>
+          <label class="check"><input id="optTabs" type="checkbox" checked /> Holding tabs on the cutout</label>
+          <label class="check"><input id="optAutolevel" type="checkbox" checked /> Autolevel probe grid (G32)</label>
+        </section>
+
+        <section class="card">
+          <h2>Layers</h2>
+          <div id="layers" class="toggles"></div>
+          <h3>Tools</h3>
+          <div id="toolToggles" class="toggles tools"></div>
+        </section>
+      </aside>
+
+      <section class="center">
+        <div class="viewer" id="viewer">
+          <canvas id="canvas"></canvas>
+          <div class="viewer-tools">
+            <button id="fitBtn" class="btn small" title="Fit board to view (F)">Fit</button>
+            <button id="zoomInBtn" class="btn small" title="Zoom in (+)">+</button>
+            <button id="zoomOutBtn" class="btn small" title="Zoom out (−)">−</button>
+            <button id="resetBtn" class="btn small" title="Reset view (0)">Reset</button>
+          </div>
+          <div class="legend" id="legend"></div>
+          <div class="cursor" id="cursorReadout"></div>
+          <div class="empty" id="empty">
+            <div class="empty-title">Load a board to start</div>
+            <div class="muted">Drop a Gerber set, pick a folder or a .zip, or click a sample on the left.</div>
+          </div>
+          <div class="busy hidden" id="busy"><div class="spinner"></div><span id="busyText">Running CAM + simulation…</span></div>
+        </div>
+
+        <div class="timeline card">
+          <div class="tl-row">
+            <button id="playBtn" class="btn icon" title="Play / pause (space)">▶</button>
+            <div class="scrub-wrap">
+              <div class="ticks" id="ticks"></div>
+              <input type="range" id="scrub" min="0" max="10000" step="1" value="10000" />
+            </div>
+            <span class="tl-time" id="tlTime">0:00 / 0:00</span>
+            <label class="field inline small">
+              <span>Speed</span>
+              <select id="speed">
+                <option value="1">1×</option>
+                <option value="10">10×</option>
+                <option value="60">60×</option>
+                <option value="300" selected>300×</option>
+                <option value="1000">1000×</option>
+                <option value="3000">3000×</option>
+              </select>
+            </label>
+          </div>
+          <div class="tl-info">
+            <div class="kv"><span>Tool</span><b id="tlTool">—</b></div>
+            <div class="kv"><span>Operation</span><b id="tlOp">—</b></div>
+            <div class="kv"><span>Machine X / Y / Z</span><b id="tlPos" class="mono">—</b></div>
+            <div class="kv"><span>Work X / Y</span><b id="tlWork" class="mono">—</b></div>
+          </div>
+          <pre class="gblock" id="tlBlock"></pre>
+        </div>
+      </section>
+
+      <aside class="panel right">
+        <nav class="tabs" id="tabs">
+          <button data-tab="summary" class="active">Summary</button>
+          <button data-tab="tools">Tool plan</button>
+          <button data-tab="findings">Findings <span class="badge" id="findingsBadge"></span></button>
+          <button data-tab="machine">Machine</button>
+        </nav>
+        <section class="tab-body" data-body="summary" id="summaryTab"><div class="muted pad">Run a board to see its summary.</div></section>
+        <section class="tab-body hidden" data-body="tools" id="toolsTab"><div class="muted pad">No tool plan yet.</div></section>
+        <section class="tab-body hidden" data-body="findings" id="findingsTab"><div class="muted pad">No findings yet.</div></section>
+        <section class="tab-body hidden" data-body="machine" id="machineTab"></section>
+      </aside>
+    </main>
+    <div id="toast" class="toast hidden"></div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

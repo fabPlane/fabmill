@@ -1,0 +1,9 @@
+[install]
+linker = "hoisted"
+
+[test]
+timeout = 30000
+
+[run]
+# Run package bins (tsc, prettier) with Bun instead of node.
+bun = true

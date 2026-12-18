@@ -1,0 +1,29 @@
+{
+  "name": "fab_mill",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.5",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "bunx --bun tsc --noEmit -p tsconfig.json",
+    "app": "bun run apps/web/src/main.ts",
+    "sim:sample": "bun run packages/simulator/src/cli.ts run examples/sample-pcb-job.gcode --preset fabmill-v1 --out traces/sample",
+    "pcb:example": "bun run apps/cli/src/index.ts pcb --copper examples/a13-2l/REVH_MAIN_A13_2L-F_Cu.gtl --edge examples/a13-2l/REVH_MAIN_A13_2L-Edge_Cuts.gm1 --drill examples/a13-2l/REVH_MAIN_A13_2L.drl --preset fabmill-v1 --out traces/a13",
+    "bridge": "bun run apps/cli/src/index.ts bridge",
+    "format": "bunx prettier --write .",
+    "build:release": "bun run scripts/build-release.ts build",
+    "docs:images": "bun run scripts/render-docs-images.ts"
+  },
+  "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "@types/bun": "^1.4.5",
+    "typescript": "^5.9.2"
+  },
+  "overrides": {
+    "zod": "4.6.7"
+  }
+}
