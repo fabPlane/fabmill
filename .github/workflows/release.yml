@@ -33,6 +33,9 @@ jobs:
           - target: linux-x64
             runner: ubuntu-latest
             kind: native
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            kind: native
           - target: portable
             runner: ubuntu-latest
             kind: portable
@@ -99,6 +102,8 @@ jobs:
         run: |
           bun scripts/build-release.ts manifest --dir release --tag "$TAG" --repo "${{ github.repository }}" --out release/manifest.json
           cat release/manifest.json
+          (cd release && sha256sum *.tar.gz > SHA256SUMS && cat SHA256SUMS)
+          cp install.sh release/install.sh
           ls -l release
 
       - name: Publish release
@@ -107,8 +112,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" release/*.tar.gz release/manifest.json --clobber
+            gh release upload "$TAG" release/*.tar.gz release/manifest.json release/SHA256SUMS release/install.sh --clobber
           else
-            gh release create "$TAG" release/*.tar.gz release/manifest.json \
+            gh release create "$TAG" release/*.tar.gz release/manifest.json release/SHA256SUMS release/install.sh \
               --verify-tag --title "fab_mill $TAG" --generate-notes
           fi

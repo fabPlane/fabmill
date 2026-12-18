@@ -1,0 +1,37 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      - name: Test
+        run: bun test
+
+      - name: Build and smoke-test release archives
+        run: bun scripts/build-release.ts build --out dist/release
+
+      - name: Install from the built archives
+        run: |
+          (cd dist/release && sha256sum *.tar.gz > SHA256SUMS)
+          FAB_MILL_BASE_URL="file://$PWD/dist/release" FAB_MILL_HOME="$RUNNER_TEMP/fm" FAB_MILL_BIN_DIR="$RUNNER_TEMP/bin" sh install.sh
+          "$RUNNER_TEMP/bin/fab-mill" --version
