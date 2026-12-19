@@ -36,29 +36,39 @@ describe("Makera binary framing (simulator side)", () => {
 
 describe("protocol sessions over a virtual link", () => {
   test("grblHAL: banner, ok/error, status, $# and realtime hold", async () => {
-    const sim = createSimulator();
-    const { transport } = sim.connect("grblhal");
-    let text = "";
-    transport.onData((c) => (text += dec.decode(c)));
-    await transport.write("G0 X10\nG1 X20\n$#\nG4 P0\n");
-    await tick();
-    expect(text).toContain("ok");
-    expect(text).toContain("error:22");
-    expect(text.indexOf("[G54:")).toBeGreaterThan(text.indexOf("error:22")); // queries answered in order
-    await transport.write("G1 X200 F300\n");
-    await tick(10);
-    await transport.write("!");
-    await tick(50);
-    text = "";
-    await transport.write("?");
-    await tick(10);
-    expect(text).toMatch(/^<Hold:[01]\|MPos:/);
-    await transport.write("~");
-    await transport.write(new Uint8Array([0x18]));
-    await tick();
-    expect(text).toContain("ALARM:3");
-    expect(text).toContain("GrblHAL 1.1f");
-    sim.stop();
+    // The default clock runs as fast as possible. Use real-time simulation so
+    // a faster runtime cannot finish the move before this test issues a hold.
+    const sim = createSimulator({ timeScale: 1 });
+    try {
+      const { transport } = sim.connect("grblhal");
+      let text = "";
+      transport.onData((c) => (text += dec.decode(c)));
+      await transport.write("G0 X10\nG1 X20\n$#\nG4 P0\n");
+      await tick();
+      expect(text).toContain("ok");
+      expect(text).toContain("error:22");
+      expect(text.indexOf("[G54:")).toBeGreaterThan(text.indexOf("error:22")); // queries answered in order
+      await transport.write("G1 X200 F300\n");
+      // Verify the protocol actually reports an active move before commanding hold.
+      for (let i = 0; i < 50 && !/<Run\|MPos:/.test(text); i++) {
+        await transport.write("?");
+        await tick(10);
+      }
+      expect(text).toMatch(/<Run\|MPos:/);
+      await transport.write("!");
+      await tick(50);
+      text = "";
+      await transport.write("?");
+      await tick(10);
+      expect(text).toMatch(/^<Hold:[01]\|MPos:/);
+      await transport.write("~");
+      await transport.write(new Uint8Array([0x18]));
+      await tick();
+      expect(text).toContain("ALARM:3");
+      expect(text).toContain("GrblHAL 1.1f");
+    } finally {
+      sim.stop();
+    }
   });
   test("Carvera text mode: echo probe, version, ok, status line", async () => {
     const sim = createSimulator({ preset: "carvera-c1" });
