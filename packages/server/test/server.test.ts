@@ -1,19 +1,22 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  assertDiscoverable,
   connectionLink,
   ensureConfig,
   forbiddenLine,
   isFinished,
   launchdPlist,
   newToken,
+  PairingRequests,
   parseServeArgs,
   prepareInChild,
   reachableAddresses,
   startServer,
   systemdUnit,
+  type PairingReply,
   type RunningServer,
   type ServerInfo,
   type ServerJob,
@@ -280,7 +283,64 @@ describe("who may do what", () => {
   });
 });
 
+describe("connecting by code", () => {
+  const ask = async (s: RunningServer, path = "/v1/pair?client=Matt%27s%20laptop", method = "POST") => {
+    const r = await fetch(`http://127.0.0.1:${s.port}${path}`, { method });
+    return { status: r.status, body: (await r.json()) as PairingReply };
+  };
+
+  test("the asker gets the token only after someone at the server approves its code", async () => {
+    const s = await start({ discoverable: true });
+    const op = client(s, s.config.operatorToken);
+    const { status, body } = await ask(s);
+    expect(status).toBe(201);
+    expect(body.state).toBe("pending");
+    expect(body.code).toMatch(/^\d{6}$/);
+    expect(JSON.stringify(body)).not.toContain(s.config.clientToken);
+    expect((await op.call("/v1/pairings")).body).toEqual({ requests: [{ code: body.code, client: "Matts laptop" }] } as never);
+    // A client that is already connected cannot let others in, and the code alone gets nothing.
+    expect((await client(s).call(`/v1/pairings/${body.code}/approve`, { method: "POST" })).status).toBe(403);
+    expect((await ask(s, `/v1/pair/${body.code}`, "GET")).status).toBe(404);
+    expect((await op.call(`/v1/pairings/${body.code}/approve`, { method: "POST" })).status).toBe(200);
+    expect((await ask(s, `/v1/pair/${body.id}`, "GET")).body).toMatchObject({ state: "approved", token: s.config.clientToken, name: "bench" });
+  });
+
+  test("a server that is not discoverable takes no requests", async () => {
+    const s = await start();
+    expect((await ask(s)).status).toBe(401);
+  });
+
+  test("denied and expired requests get no token, and requests are limited", () => {
+    let now = 0;
+    const p = new PairingRequests(() => now);
+    const a = p.ask("a\u001b[31m");
+    expect(a.client).toBe("a31m");
+    expect(p.decide(a.code, "denied").state).toBe("denied");
+    expect(() => p.decide(a.code, "approved")).toThrow("no connection request");
+    for (let i = 0; i < 4; i++) p.ask("x");
+    expect(() => p.ask("x")).toThrow("too many");
+    now = 11 * 60_000;
+    expect(() => p.get(a.id)).toThrow("expired");
+    expect(p.ask("y").state).toBe("pending");
+  });
+});
+
 describe("setup helpers", () => {
+  test("the id is kept, also for a config file that had none", () => {
+    const dir = tempDir();
+    const { id, ...old } = ensureConfig(dir);
+    writeFileSync(join(dir, "server.json"), JSON.stringify(old));
+    const upgraded = ensureConfig(dir).id;
+    expect(ensureConfig(dir).id).toBe(upgraded);
+    expect(id).toMatch(/^[0-9a-f]{16}$/);
+  });
+
+  test("discovery is refused where the announcement would not reach", () => {
+    for (const h of ["127.0.0.1", "100.100.1.2"]) expect(() => assertDiscoverable(h)).toThrow("needs the local network");
+    for (const h of ["0.0.0.0", "192.168.1.5"]) assertDiscoverable(h);
+    expect(parseServeArgs(["--discoverable"]).discoverable).toBe(true);
+  });
+
   test("serve options; real machines are refused", () => {
     expect(parseServeArgs(["--port", "5000", "--hold"])).toMatchObject({ port: 5000, holdJobs: true, machine: { preset: "fabmill-v1" } });
     expect(() => parseServeArgs(["--machine", "serial:/dev/ttyUSB0"])).toThrow("only drives the simulator");
