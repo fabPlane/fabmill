@@ -18,6 +18,8 @@ export interface PairingRequest {
   client: string;
   state: "pending" | "approved" | "denied";
   expires: number;
+  /** The token that was approved for this client; a later one needs a new approval. */
+  token?: string;
 }
 
 export class PairingRequests {
@@ -38,10 +40,12 @@ export class PairingRequests {
     return request;
   }
 
-  get(id: string): PairingRequest {
+  /** `token` is the current one: an approval ends when `fab-mill link --reset` replaces it. */
+  get(id: string, token: string): PairingRequest {
     this.expire();
     const r = this.requests.get(id);
-    if (!r) throw new ToolError("not_found", "this connection request has expired; ask again");
+    if (r?.token && r.token !== token) this.requests.delete(id);
+    if (!r || !this.requests.has(id)) throw new ToolError("not_found", "this connection request has expired; ask again");
     return r;
   }
 
@@ -50,10 +54,11 @@ export class PairingRequests {
     return [...this.requests.values()].filter((r) => r.state === "pending");
   }
 
-  decide(code: string, state: "approved" | "denied"): PairingRequest {
+  decide(code: string, state: "approved" | "denied", token: string): PairingRequest {
     const r = this.pending().find((p) => p.code === code);
     if (!r) throw new ToolError("not_found", `no connection request with code ${code} is waiting`);
     r.state = state;
+    if (state === "approved") r.token = token;
     return r;
   }
 

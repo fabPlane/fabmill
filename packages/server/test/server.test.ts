@@ -305,6 +305,17 @@ describe("connecting by code", () => {
     expect((await ask(s, `/v1/pair/${body.id}`, "GET")).body).toMatchObject({ state: "approved", token: s.config.clientToken, name: "bench" });
   });
 
+  test("resetting the link also ends an approval that was not collected yet", async () => {
+    const stateDir = tempDir();
+    const s = await start({ discoverable: true, stateDir });
+    const { body } = await ask(s);
+    await client(s, s.config.operatorToken).call(`/v1/pairings/${body.code}/approve`, { method: "POST" });
+    const fresh = ensureConfig(stateDir, { clientToken: newToken() });
+    const late = await ask(s, `/v1/pair/${body.id}`, "GET");
+    expect(late.status).toBe(404);
+    expect(JSON.stringify(late.body)).not.toContain(fresh.clientToken);
+  });
+
   test("a server that is not discoverable takes no requests", async () => {
     const s = await start();
     expect((await ask(s)).status).toBe(401);
@@ -315,12 +326,12 @@ describe("connecting by code", () => {
     const p = new PairingRequests(() => now);
     const a = p.ask("a\u001b[31m");
     expect(a.client).toBe("a31m");
-    expect(p.decide(a.code, "denied").state).toBe("denied");
-    expect(() => p.decide(a.code, "approved")).toThrow("no connection request");
+    expect(p.decide(a.code, "denied", "t").state).toBe("denied");
+    expect(() => p.decide(a.code, "approved", "t")).toThrow("no connection request");
     for (let i = 0; i < 4; i++) p.ask("x");
     expect(() => p.ask("x")).toThrow("too many");
     now = 11 * 60_000;
-    expect(() => p.get(a.id)).toThrow("expired");
+    expect(() => p.get(a.id, "t")).toThrow("expired");
     expect(p.ask("y").state).toBe("pending");
   });
 });

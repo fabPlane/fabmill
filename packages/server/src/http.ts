@@ -120,10 +120,10 @@ export function createServerApp(o: ServerAppOptions): Hono<Env> {
       code: r.code,
       state: r.state,
       expiresAt: new Date(r.expires).toISOString(),
-      ...(r.state === "approved" ? { token: o.tokens().clientToken, name: o.name } : {}),
+      ...(r.token ? { token: r.token, name: o.name } : {}),
     });
     app.post("/v1/pair", (c) => c.json(reply(pairings.ask((c.req.query("client") ?? "").slice(0, 200))), 201));
-    app.get("/v1/pair/:id", (c) => c.json(reply(pairings.get(c.req.param("id")))));
+    app.get("/v1/pair/:id", (c) => c.json(reply(pairings.get(c.req.param("id"), o.tokens().clientToken))));
   }
   const operatorOnly = (c: Context<Env>) =>
     c.get("role") === "operator" ? null : fail(c, 403, "precondition", "only someone on the mill's computer can do this");
@@ -135,7 +135,7 @@ export function createServerApp(o: ServerAppOptions): Hono<Env> {
     const no = operatorOnly(c);
     if (no) return no;
     if (!pairings) return noPairing(c);
-    const r = pairings.decide(c.req.param("code"), c.req.param("decision") === "approve" ? "approved" : "denied");
+    const r = pairings.decide(c.req.param("code"), c.req.param("decision") === "approve" ? "approved" : "denied", o.tokens().clientToken);
     return c.json({ client: r.client, state: r.state });
   });
 
