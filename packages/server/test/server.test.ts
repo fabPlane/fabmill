@@ -149,6 +149,49 @@ describe("jobs", () => {
     await c.waitFor(next, (j) => j.state === "running" && j.progress > 0);
   }, 30_000);
 
+  test("nothing one job sets up carries over to the next", async () => {
+    const s = await start({ machine: slow });
+    const c = client(s);
+    // Leaves inches, relative moves and a shifted work origin behind.
+    const first = (await c.send([new File(["G21 G90 G17\nG10 L2 P1 X50 Y50 Z-20\nG54\nG0 X1\nG20 G91\n"], "a.gcode")])).body.job.id;
+    await c.waitFor(first, (j) => j.state === "completed");
+    const origin = s.machine.status!;
+    expect(origin.mpos.x - origin.wpos.x).toBeCloseTo(50, 1);
+    const second = (await c.send([new File(["G0 X5\n"], "b.gcode")])).body.job.id;
+    await c.waitFor(second, (j) => j.state === "completed");
+    expect(s.machine.status!.mpos.x - s.machine.status!.wpos.x).toBeCloseTo(0, 3);
+    expect(s.machine.status!.wpos.x).toBeCloseTo(5, 1);
+  }, 30_000);
+
+  test("cancelling while the machine is homing stops it at once", async () => {
+    const s = await start({ machine: { preset: "fabmill-v1", speed: 0.2 } });
+    const c = client(s);
+    const id = (await c.send([gcode()])).body.job.id;
+    await c.waitFor(id, (j) => j.state === "running");
+    await Bun.sleep(300);
+    expect(s.queue.get(id).note).toBe("homing");
+    const t = Date.now();
+    await c.act(id, "cancel");
+    await c.waitFor(id, (j) => j.state === "cancelled");
+    expect(Date.now() - t).toBeLessThan(2000);
+  }, 30_000);
+
+  test("cancelled jobs pruned before their turn do not block later uploads", async () => {
+    let go!: () => void;
+    const gate = new Promise<void>((r) => (go = r));
+    const s = await start({
+      prepare: async () => {
+        await gate;
+        return { ok: true, gcode: "G21 G90\nG0 X1\n", warnings: [] };
+      },
+    });
+    const file = () => [{ name: "x.gcode", data: "G0 X1" }];
+    for (let i = 0; i < 130; i++) s.queue.cancel(s.queue.submit(file()).id);
+    const last = s.queue.submit(file()).id;
+    go();
+    await client(s).waitFor(last, (j) => j.state === "completed");
+  }, 30_000);
+
   test("a job outlives the client that sent it", async () => {
     const s = await start({ machine: { preset: "fabmill-v1", speed: 200 } });
     const child = Bun.spawn(

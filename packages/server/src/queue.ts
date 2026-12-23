@@ -132,11 +132,13 @@ export class JobQueue {
   }
 
   private async prepare(id: string, files: RawFile[], named: boolean): Promise<void> {
-    if (this.get(id).state !== "preparing" || this.closing) return;
+    // A job cancelled while it waited its turn may even have been pruned by now.
+    const preparing = () => this.jobs.get(id)?.state === "preparing" && !this.closing;
+    if (!preparing()) return;
     const dir = this.path(id);
     try {
       const p = await this.o.prepare(dir, files, this.o.machine.spec.preset, this.aborts.get(id)!.signal);
-      if (this.get(id).state !== "preparing" || this.closing) return;
+      if (!preparing()) return;
       const facts: Partial<ServerJob> = {
         warnings: p.warnings,
         ...(p.lines !== undefined ? { lines: p.lines } : {}),
@@ -151,7 +153,7 @@ export class JobQueue {
       this.update(id, { ...facts, state: this.o.holdJobs ? "held" : "queued", ...(this.o.holdJobs ? { note: "waiting for release at the machine" } : {}) });
       this.pump();
     } catch (e) {
-      if (!isFinished(this.get(id).state)) this.finish(id, "failed", { error: toToolError(e).message });
+      if (this.jobs.has(id) && !isFinished(this.get(id).state)) this.finish(id, "failed", { error: toToolError(e).message });
     } finally {
       for (const f of ["upload.json", "prepared.json"]) rmSync(join(dir, f), { force: true });
     }
@@ -172,9 +174,12 @@ export class JobQueue {
     const signal = this.aborts.get(id)!.signal;
     this.update(id, { state: "running", startedAt: new Date().toISOString(), note: "homing" });
     try {
-      const { driver } = await this.o.machine.connect();
+      const { driver } = await this.o.machine.fresh();
       if (signal.aborted) throw new ToolError("cancelled", "cancelled");
-      await driver.home();
+      const stopHoming = () => void driver.abort().catch(() => {});
+      signal.addEventListener("abort", stopHoming, { once: true });
+      await driver.home().finally(() => signal.removeEventListener("abort", stopHoming));
+      if (signal.aborted) throw new ToolError("cancelled", "cancelled");
       this.update(id, { note: undefined });
       const lines = splitGcode(readFileSync(join(this.path(id), "program.gcode"), "utf8"));
       let shown = 0;
