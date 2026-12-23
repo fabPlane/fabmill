@@ -71,6 +71,15 @@ export class Machine {
     return this.session;
   }
 
+  /**
+   * A machine in the state the pre-flight simulation starts from. Units, work offsets and tool
+   * lengths left by one job must not change what the next one does.
+   */
+  async fresh(): Promise<MachineSession> {
+    await this.close();
+    return this.connect();
+  }
+
   async close(): Promise<void> {
     await this.sessions.closeAll();
   }
