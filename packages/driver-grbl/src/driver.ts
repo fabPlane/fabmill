@@ -44,7 +44,12 @@ export interface GrblDriverOptions {
   rxBufferSize?: number;
   /** Background status poll interval (ms); 0 disables. Default 250. */
   pollIntervalMs?: number;
-  /** Timeout for ordinary commands (ms). Long cycles ($H, M6, G38, G32) get 10 minutes. */
+  /**
+   * How long an ordinary command may wait for its "ok" (ms, default 10 s) while the controller is
+   * silent or idle. A controller that keeps reporting it is busy or held is waited for: a line can
+   * sit in its buffer behind a long cut, a tool change or a paused job. Long cycles ($H, M6, G38,
+   * G32) get 10 minutes.
+   */
   commandTimeoutMs?: number;
   /** Send Ctrl-X on connect and wait for the welcome banner (default true). */
   resetOnConnect?: boolean;
@@ -62,6 +67,10 @@ interface Pending {
   reject: (err: ToolError) => void;
   timer?: ReturnType<typeof setTimeout>;
 }
+
+/** A status report older than this does not show that the controller is alive. */
+const STATUS_FRESH_MS = 2000;
+const NOT_BUSY = new Set<MachineStatus["state"]>(["idle", "alarm", "disconnected"]);
 
 const LONG_COMMAND = /^\s*(\$H|\$J=|M0?6\b|G38|G32|G28|G30|M0?0\b|M0?1\b|M491)/i;
 
@@ -82,6 +91,10 @@ export class GrblDriver extends BaseDriver implements MachineDriver {
   private alarmCode: number | null = null;
   /** Bumped on reset/abort so lines still waiting for buffer room are never sent afterwards. */
   private epoch = 0;
+  /** When the controller last acknowledged a line, last reported status, and last reported motion or a hold. */
+  private ackAt = 0;
+  private statusAt = 0;
+  private busyAt = 0;
   private jobAbort: ((reason: ToolError) => void) | null = null;
   banner = "";
   settings = new Map<number, number>();
@@ -202,6 +215,8 @@ export class GrblDriver extends BaseDriver implements MachineDriver {
       if (this.alarmCode !== null && st.state === "alarm") st.alarm = GRBL_ALARMS[this.alarmCode] ?? `alarm ${this.alarmCode}`;
       if (st.state !== "alarm") this.alarmCode = null;
       this.lastStatus = st;
+      this.statusAt = Date.now();
+      if (!NOT_BUSY.has(st.state)) this.busyAt = this.statusAt;
       const waiters = this.statusWaiters;
       this.statusWaiters = [];
       for (const w of waiters) w(st);
@@ -235,6 +250,7 @@ export class GrblDriver extends BaseDriver implements MachineDriver {
   private settle(errorCode: number | null): void {
     const p = this.pending.shift();
     if (!p) return;
+    this.ackAt = Date.now();
     if (p.timer) clearTimeout(p.timer);
     this.inFlightBytes = Math.max(0, this.inFlightBytes - p.size);
     const ws = this.roomWaiters;
@@ -295,15 +311,24 @@ export class GrblDriver extends BaseDriver implements MachineDriver {
     const p: Pending = { line, size, replies: [], resolve, reject };
     const tmo = timeoutMs ?? (LONG_COMMAND.test(line) ? 600_000 : (this.options.commandTimeoutMs ?? 10_000));
     if (tmo > 0 && Number.isFinite(tmo)) {
-      p.timer = setTimeout(() => {
+      const arm = () => {
+        const armedAt = Date.now();
+        p.timer = setTimeout(() => expire(armedAt), tmo);
+        (p.timer as { unref?: () => void }).unref?.();
+      };
+      const expire = (armedAt: number) => {
+        // Still answering, and working or held since the timer started: the "ok" is only queued.
+        if (Date.now() - this.statusAt < STATUS_FRESH_MS && Math.max(this.busyAt, this.ackAt) >= armedAt) return arm();
         const i = this.pending.indexOf(p);
         if (i >= 0) {
           this.pending.splice(i, 1);
           this.inFlightBytes = Math.max(0, this.inFlightBytes - p.size);
         }
         reject(new ToolError("unavailable", `timeout waiting for "ok" to: ${line}`));
-      }, tmo);
-      (p.timer as { unref?: () => void }).unref?.();
+        // Lines waiting for room must not wait for an "ok" that will never come.
+        for (const w of this.roomWaiters.splice(0)) w();
+      };
+      arm();
     }
     this.pending.push(p);
     this.inFlightBytes += size;
@@ -457,15 +482,18 @@ export class GrblDriver extends BaseDriver implements MachineDriver {
               opts.onProgress?.({ fraction: acked / total, linesSent: sent, linesTotal: total });
             },
             (e: ToolError) => {
-              failure ??= e;
+              // Later lines only fail because of the first one.
+              if (failure) return;
+              failure = e;
               errors.push(e.message);
+              this.jobAbort?.(e);
             },
           ),
         );
       }
       await Promise.race([Promise.all(acks), jobFailed]);
       if (failure) throw failure;
-      await Promise.race([this.waitForIdle(opts.signal ? { signal: opts.signal } : {}), jobFailed]);
+      await Promise.race([this.waitForIdle({ timeoutMs: Infinity, ...(opts.signal ? { signal: opts.signal } : {}) }), jobFailed]);
       return { ok: true, linesSent: sent, linesTotal: total, errors: [], cancelled: false, durationMs: Date.now() - started };
     } catch (err) {
       const e = err instanceof ToolError ? err : new ToolError("internal", String(err));
@@ -473,6 +501,7 @@ export class GrblDriver extends BaseDriver implements MachineDriver {
         await this.abort().catch(() => {});
         return { ok: false, linesSent: sent, linesTotal: total, errors: ["cancelled"], cancelled: true, durationMs: Date.now() - started };
       }
+      failure ??= e;
       // Stop the machine on any streaming error: hold, then reset (flushes the planner).
       await this.abort().catch(() => {});
       if (!errors.includes(e.message)) errors.push(e.message);
