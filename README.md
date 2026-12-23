@@ -13,6 +13,21 @@ draws you a picture of the result.
 `fabmill-v1` preset: isolation passes (blue), drill hits (red), board outline with tabs (amber), the probed autolevel
 grid (heat map) and rapids (dashed). Regenerate it with `bun run docs:images`.</sub>
 
+## Install
+
+```sh
+curl -fsSL https://github.com/fabPlane/fabmill/releases/latest/download/install.sh | sh
+fab-mill                             # → http://127.0.0.1:4320
+fab-mill --version
+```
+
+The installer picks the native build for macOS (Apple silicon) or Linux (x64, arm64), checks it against the
+release's `SHA256SUMS`, unpacks it to `~/.fab-mill/versions/<version>` and writes a `fab-mill` launcher to
+`~/.local/bin`. Other platforms get the portable build, which needs [Bun](https://bun.sh). Pin a version with
+`FAB_MILL_VERSION=v0.1.1`, or change the paths with `FAB_MILL_HOME` and `FAB_MILL_BIN_DIR`. Re-run it to upgrade.
+You can also download an archive from [Releases](https://github.com/fabPlane/fabmill/releases), extract it and run
+`./fab-mill`.
+
 ## Web app
 
 ```sh
@@ -273,8 +288,17 @@ Each archive holds its entry, the example boards and an `addon.json` (version, t
 sha256, run command). The browser client is bundled at build time and embedded in the entry, so
 nothing is read from the repo at runtime. `bun scripts/build-release.ts manifest --dir <dir> --tag <tag>`
 writes the combined `manifest.json`. Pushing a `v*` tag runs `.github/workflows/release.yml`,
-which builds `darwin-arm64`, `linux-x64` and `portable` on GitHub-hosted runners and publishes
-them with `manifest.json` as a GitHub Release.
+which builds `darwin-arm64`, `linux-x64`, `linux-arm64` and `portable` on GitHub-hosted runners and
+publishes them with `manifest.json`, `SHA256SUMS` and `install.sh` as a GitHub Release.
+
+To cut a release, tag `main` and push the tag. The archives take their version from the tag:
+
+```sh
+git tag -a v0.1.1 -m "fab_mill v0.1.1" && git push origin v0.1.1
+```
+
+A second workflow runs on pull requests and `main` (`.github/workflows/ci.yml`): typecheck, tests, building and
+smoke-testing the archives, and installing them with `install.sh`.
 
 ## Repository layout
 
