@@ -192,7 +192,7 @@ export class JobQueue {
         },
       });
       if (r.cancelled) throw new ToolError("cancelled", "cancelled");
-      if (!r.ok) throw new ToolError("internal", r.errors.join("; ") || "the machine reported an error");
+      if (!r.ok) throw new ToolError("internal", r.errors[0] || "the machine reported an error");
       this.finish(id, "completed", { progress: 1 });
     } catch (e) {
       const te = toToolError(e);
