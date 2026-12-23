@@ -44,6 +44,7 @@ export const ServerJobSchema = z.object({
 export type ServerJob = z.infer<typeof ServerJobSchema>;
 
 export const ServerInfoSchema = z.object({
+  id: z.string(),
   name: z.string(),
   version: z.string(),
   startedAt: z.string(),
@@ -65,6 +66,17 @@ export const ServerInfoSchema = z.object({
   activeJobId: z.string().nullable(),
 });
 export type ServerInfo = z.infer<typeof ServerInfoSchema>;
+
+/** Reply to `POST /v1/pair` and `GET /v1/pair/:id`. The token is there once the request is approved. */
+export const PairingReplySchema = z.object({
+  id: z.string(),
+  code: z.string(),
+  state: z.enum(["pending", "approved", "denied"]),
+  expiresAt: z.string(),
+  token: z.string().optional(),
+  name: z.string().optional(),
+});
+export type PairingReply = z.infer<typeof PairingReplySchema>;
 
 export const isFinished = (s: JobState): boolean =>
   s === "completed" || s === "failed" || s === "cancelled" || s === "interrupted";

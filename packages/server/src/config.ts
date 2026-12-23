@@ -1,7 +1,7 @@
 /**
  * Job server state on disk, readable only by the user running it:
  *
- *   ~/.fab-mill/server/server.json   name, port and the two tokens
+ *   ~/.fab-mill/server/server.json   id, name, port and the two tokens
  *   ~/.fab-mill/server/jobs/<id>/    job.json + program.gcode
  *
  * The client token goes into the connection link. The operator token never leaves this computer:
@@ -18,6 +18,8 @@ export const DEFAULT_SERVER_HOST = "0.0.0.0";
 
 const Token = z.string().regex(/^[A-Za-z0-9_-]{32,}$/);
 export const ServerConfigSchema = z.object({
+  /** Tells servers apart on a network; not a secret. Missing in files from v0.2.0. */
+  id: z.string().regex(/^[0-9a-f]{16}$/).default(() => randomBytes(8).toString("hex")),
   name: z.string().min(1).max(80),
   host: z.string(),
   port: z.number().int().min(0).max(65535),
@@ -61,7 +63,9 @@ export function ensureConfig(dir: string, changes: Partial<ServerConfig> = {}): 
     ...old,
     ...changes,
   });
-  if (JSON.stringify(old) !== JSON.stringify(next)) writePrivate(configPath(dir), JSON.stringify(next, null, 2) + "\n");
+  // Compare with the file, not with `old`: reading an older file fills in new fields.
+  const text = JSON.stringify(next, null, 2) + "\n";
+  if (!old || readFileSync(configPath(dir), "utf8") !== text) writePrivate(configPath(dir), text);
   return next;
 }
 

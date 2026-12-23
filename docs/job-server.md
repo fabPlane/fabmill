@@ -11,6 +11,26 @@ fab-mill link                                     # show the link again (--reset
 
 Paste the link into fabDesk under **Settings → Add-ons → Remote mill**.
 
+## Finding it on the network
+
+Off by default. With `--discoverable` the server announces itself on the local network (mDNS / DNS-SD, the standard behind
+Bonjour and AirPrint) as `_fabmill._tcp`: its name, id, version and port, never the token.
+
+```sh
+fab-mill service install --name "Workshop mill" --discoverable
+```
+
+In fabDesk, turn on **Find mills on this network**, pick the server and read the 6-digit code it shows. Then approve that
+code on the mill's computer:
+
+```sh
+fab-mill pair            # which computers are asking
+fab-mill pair 482913     # let that one in (--deny to refuse)
+```
+
+Requests expire after 10 minutes. Discovery does not cross routers, guest Wi-Fi isolation or Tailscale; use the link there.
+Approve a code only if you can see it in your own fabDesk.
+
 ## With OpenClaw
 
 [`SKILL.md`](../SKILL.md) tells OpenClaw how to install, start and look after the server:
@@ -48,10 +68,12 @@ Tailscale address with `--host`. Do not expose it to the internet.
 
 ## HTTP API
 
-All routes need `Authorization: Bearer <token>`, except `/v1/health`. Requests from web pages are refused.
+All routes need `Authorization: Bearer <token>`, except `/v1/health` and `/v1/pair`. Requests from web pages are refused.
 
 | Route | |
 |---|---|
+| `POST /v1/pair?client=<name>`, `GET /v1/pair/:id` | ask to connect and collect the answer; no token, only with `--discoverable` |
+| `GET /v1/pairings`, `POST /v1/pairings/:code/{approve,deny}` | operator token only |
 | `GET /v1/server` | name, version, machine state and position, active job |
 | `GET /v1/jobs`, `GET /v1/jobs/:id` | jobs, newest first |
 | `POST /v1/jobs` | multipart `files` (a `.gcode`, a `.zip`, or Gerber + drill files), optional `name`, `clientJobId` |

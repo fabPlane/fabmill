@@ -13,6 +13,7 @@
     "@fab-mill/pipeline": "workspace:*",
     "@fab-mill/protocol": "workspace:*",
     "@fab-mill/simulator": "workspace:*",
+    "bonjour-service": "1.4.4",
     "hono": "^4.13.7",
     "zod": "4.6.7"
   }
