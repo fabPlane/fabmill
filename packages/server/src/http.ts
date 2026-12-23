@@ -1,5 +1,6 @@
 /**
- * HTTP API of the job server. Every route but /v1/health needs a bearer token:
+ * HTTP API of the job server. Every route needs a bearer token, except /v1/health and, on a
+ * discoverable server, asking to connect (see pairing.ts):
  *
  *   GET  /v1/server               machine, live position, active job
  *   GET  /v1/jobs, /v1/jobs/:id
@@ -8,6 +9,9 @@
  *   POST /v1/jobs/:id/pause       client or operator
  *   POST /v1/jobs/:id/resume      operator; also the client when jobs are not held
  *   POST /v1/jobs/:id/release     operator; also the client when jobs are not held
+ *   POST /v1/pair                 no token: ask to connect; GET /v1/pair/:id collects the answer
+ *   GET  /v1/pairings             operator: requests that are waiting
+ *   POST /v1/pairings/:code/:do   operator: approve or deny
  *
  * There is deliberately no jogging, homing, raw G-code line or machine selection here: a client can
  * hand in a job, watch it and stop it.
@@ -19,18 +23,22 @@ import { ERROR_STATUS } from "@fab-mill/bridge";
 import type { RawFile } from "@fab-mill/pipeline";
 import type { ServerConfig } from "./config";
 import type { Machine } from "./machine";
-import type { ServerInfo } from "./protocol";
+import type { PairingRequest, PairingRequests } from "./pairing";
+import type { PairingReply, ServerInfo } from "./protocol";
 import type { JobQueue } from "./queue";
 
 export const MAX_UPLOAD_BYTES = 64 * 1024 * 1024;
 const MAX_FILES = 100;
 
 export interface ServerAppOptions {
+  id: string;
   name: string;
   version: string;
   holdJobs: boolean;
   queue: JobQueue;
   machine: Machine;
+  /** Present when other computers may ask to connect. */
+  pairings?: PairingRequests;
   tokens: () => Pick<ServerConfig, "clientToken" | "operatorToken">;
 }
 
@@ -48,6 +56,7 @@ export function createServerApp(o: ServerAppOptions): Hono<Env> {
     // Browsers always send Origin on cross-site requests; no web page is a client of this API.
     if (c.req.header("origin")) return fail(c, 403, "precondition", "requests from web pages are refused");
     if (c.req.path === "/v1/health") return next();
+    if (o.pairings && /^\/v1\/pair(\/[\w-]+)?$/.test(c.req.path)) return next();
     const given = /^Bearer\s+(\S+)$/i.exec(c.req.header("authorization") ?? "")?.[1] ?? "";
     const t = o.tokens();
     if (same(given, t.operatorToken)) c.set("role", "operator");
@@ -61,6 +70,7 @@ export function createServerApp(o: ServerAppOptions): Hono<Env> {
   app.get("/v1/server", (c) => {
     const s = o.machine.status;
     const info: ServerInfo = {
+      id: o.id,
       name: o.name,
       version: o.version,
       startedAt,
@@ -101,6 +111,32 @@ export function createServerApp(o: ServerAppOptions): Hono<Env> {
     const name = text("name");
     const job = o.queue.submit(files, { ...(name ? { name } : {}), ...(clientJobId ? { clientJobId } : {}) });
     return c.json({ job }, 201);
+  });
+
+  const pairings = o.pairings;
+  if (pairings) {
+    const reply = (r: PairingRequest): PairingReply => ({
+      id: r.id,
+      code: r.code,
+      state: r.state,
+      expiresAt: new Date(r.expires).toISOString(),
+      ...(r.token ? { token: r.token, name: o.name } : {}),
+    });
+    app.post("/v1/pair", (c) => c.json(reply(pairings.ask((c.req.query("client") ?? "").slice(0, 200))), 201));
+    app.get("/v1/pair/:id", (c) => c.json(reply(pairings.get(c.req.param("id"), o.tokens().clientToken))));
+  }
+  const operatorOnly = (c: Context<Env>) =>
+    c.get("role") === "operator" ? null : fail(c, 403, "precondition", "only someone on the mill's computer can do this");
+  const noPairing = (c: Context) => fail(c, 409, "precondition", "this server does not take connection requests; start it with --discoverable");
+  app.get("/v1/pairings", (c) =>
+    operatorOnly(c) ?? (pairings ? c.json({ requests: pairings.pending().map((r) => ({ code: r.code, client: r.client })) }) : noPairing(c)),
+  );
+  app.post("/v1/pairings/:code/:decision{approve|deny}", (c) => {
+    const no = operatorOnly(c);
+    if (no) return no;
+    if (!pairings) return noPairing(c);
+    const r = pairings.decide(c.req.param("code"), c.req.param("decision") === "approve" ? "approved" : "denied", o.tokens().clientToken);
+    return c.json({ client: r.client, state: r.state });
   });
 
   const act = (action: string, run: (id: string) => unknown, startsMotion: boolean) =>
