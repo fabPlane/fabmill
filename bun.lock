@@ -39,6 +39,7 @@
         "@fab-mill/cam": "workspace:*",
         "@fab-mill/pipeline": "workspace:*",
         "@fab-mill/protocol": "workspace:*",
+        "@fab-mill/server": "workspace:*",
         "@fab-mill/simulator": "workspace:*",
         "hono": "^4.13.7",
       },
@@ -137,6 +138,19 @@
         "zod": "4.6.7",
       },
     },
+    "packages/server": {
+      "name": "@fab-mill/server",
+      "version": "0.1.0",
+      "dependencies": {
+        "@fab-mill/bridge": "workspace:*",
+        "@fab-mill/core": "workspace:*",
+        "@fab-mill/pipeline": "workspace:*",
+        "@fab-mill/protocol": "workspace:*",
+        "@fab-mill/simulator": "workspace:*",
+        "hono": "^4.13.7",
+        "zod": "4.6.7",
+      },
+    },
     "packages/simulator": {
       "name": "@fab-mill/simulator",
       "version": "0.1.0",
@@ -181,6 +195,8 @@
     "@fab-mill/pipeline": ["@fab-mill/pipeline@workspace:packages/pipeline"],
 
     "@fab-mill/protocol": ["@fab-mill/protocol@workspace:packages/protocol"],
+
+    "@fab-mill/server": ["@fab-mill/server@workspace:packages/server"],
 
     "@fab-mill/simulator": ["@fab-mill/simulator@workspace:packages/simulator"],
 

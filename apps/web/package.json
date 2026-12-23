@@ -15,6 +15,7 @@
     "@fab-mill/cam": "workspace:*",
     "@fab-mill/pipeline": "workspace:*",
     "@fab-mill/protocol": "workspace:*",
+    "@fab-mill/server": "workspace:*",
     "@fab-mill/simulator": "workspace:*",
     "hono": "^4.13.7"
   }

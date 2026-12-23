@@ -44,7 +44,11 @@ export interface CarveraDriverOptions {
   mode?: "auto" | CarveraWireMode;
   /** Status poll period in ms (default 300; 0 disables polling). */
   pollIntervalMs?: number;
-  /** Timeout for an ordinary command's "ok" (default 30 s). Long cycles get at least 5 min. */
+  /**
+   * How long an ordinary command may wait for its "ok" (default 30 s) while the machine is silent or
+   * idle. A machine that keeps reporting it is busy or held is waited for, e.g. a paused job. Long
+   * cycles get at least 5 min.
+   */
   commandTimeoutMs?: number;
   /** Permit M498.2, config-default, firmware uploads, M885/M887 (default false). */
   allowDangerous?: boolean;
@@ -60,6 +64,9 @@ const MODEL_DEFAULTS: Record<string, { x: number; y: number; z: number; vacuum: 
   CA1: { x: 300, y: 200, z: 80, vacuum: false, slots: 4 },
 };
 
+/** A status report older than this does not show that the machine is alive. */
+const STATUS_FRESH_MS = 2000;
+const NOT_BUSY = new Set<MachineStatus["state"]>(["idle", "alarm", "disconnected"]);
 const LONG_TIMEOUT_MS = 300_000;
 /** Lines whose "ok" only arrives after a long synchronous cycle. */
 const LONG_RE = /^\s*(\$H|M0*6\b|M49[015]|G0*28|G0*30|G38|G32|M999|M600)/i;
@@ -72,7 +79,7 @@ interface Pending {
   lines: string[];
   resolve: (lines: string[]) => void;
   reject: (err: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer: ReturnType<typeof setTimeout> | undefined;
 }
 
 /** Console commands that answer with a line instead of "ok" (simulator and stock firmware). */
@@ -109,6 +116,9 @@ export class CarveraDriver extends BaseDriver implements MachineDriver {
   private chain: Promise<unknown> = Promise.resolve();
   private statusWaiters: Array<(s: MachineStatus) => void> = [];
   private lastStatus: MachineStatus | null = null;
+  /** When the machine last reported status, and last reported motion or a hold. */
+  private statusAt = 0;
+  private busyAt = 0;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private unsubs: Array<() => void> = [];
   private echoSeen = false;
@@ -352,6 +362,8 @@ export class CarveraDriver extends BaseDriver implements MachineDriver {
     if (!parsed) return;
     const { extras: _extras, ...status } = parsed;
     this.lastStatus = status;
+    this.statusAt = Date.now();
+    if (!NOT_BUSY.has(status.state)) this.busyAt = this.statusAt;
     for (const w of this.statusWaiters.splice(0)) w(status);
     this.emit({ type: "status", status });
   }
@@ -384,10 +396,18 @@ export class CarveraDriver extends BaseDriver implements MachineDriver {
         new Promise<string[]>((resolve, reject) => {
           if (!this.transport.isOpen) return reject(new ToolError("unavailable", "carvera: transport is closed"));
           const ms = timeoutMs ?? (LONG_RE.test(line) ? Math.max(LONG_TIMEOUT_MS, this.options.commandTimeoutMs) : this.options.commandTimeoutMs);
-          const timer = setTimeout(() => {
-            if (this.pending?.line === line) this.settle(new ToolError("unavailable", `carvera: timeout waiting for reply to "${line}"`));
-          }, ms);
-          this.pending = { line, expect, lines: [], resolve, reject, timer };
+          const p: Pending = { line, expect, lines: [], resolve, reject, timer: undefined };
+          const arm = () => {
+            const armedAt = Date.now();
+            p.timer = setTimeout(() => {
+              if (this.pending !== p) return;
+              // Still answering, and working or held since the timer started: the "ok" is only queued.
+              if (expect === "ok" && Date.now() - this.statusAt < STATUS_FRESH_MS && this.busyAt >= armedAt) return arm();
+              this.settle(new ToolError("unavailable", `carvera: timeout waiting for reply to "${line}"`));
+            }, ms);
+          };
+          arm();
+          this.pending = p;
           if (expect === "listing") this.listing = [];
           this.writeLine(line).catch((e: unknown) => this.settle(e instanceof Error ? e : new Error(String(e))));
         }),
