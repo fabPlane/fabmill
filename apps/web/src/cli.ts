@@ -7,9 +7,12 @@
  *
  * The port comes from --port, then the PORT env var, then 4320. Extra sample folders also come
  * from FAB_MILL_SAMPLE_DIRS (comma-separated). The process stays up until SIGINT / SIGTERM.
+ *
+ * `serve`, `service`, `link`, … as the first argument select the job server (@fab-mill/server).
  */
 import { parseArgs } from "node:util";
-import { DEFAULT_WEB_PORT, startWebApp, type StartWebOptions } from "./app";
+import { isServerCommand, runServerCli } from "@fab-mill/server";
+import { DEFAULT_WEB_PORT, startWebApp, WEB_VERSION, type StartWebOptions } from "./app";
 
 export interface WebCliOptions {
   port: number;
@@ -48,7 +51,11 @@ export function parseWebArgs(argv: string[], env: Record<string, string | undefi
  * Parse argv, start the app and block until SIGINT / SIGTERM. `defaults` lets a packaged build
  * inject its pre-bundled client and examples folder (see scripts/build-release.ts).
  */
-export async function runWebCli(argv: string[], defaults: Pick<StartWebOptions, "client" | "examplesDir"> = {}): Promise<void> {
+export async function runWebCli(
+  argv: string[],
+  { version = WEB_VERSION, ...defaults }: Pick<StartWebOptions, "client" | "examplesDir"> & { version?: string } = {},
+): Promise<void> {
+  if (isServerCommand(argv[0])) return runServerCli(argv, { version });
   const o = parseWebArgs(argv);
   const running = await startWebApp({ ...defaults, ...o });
   console.log(`fab_mill web app listening on ${running.url}`);

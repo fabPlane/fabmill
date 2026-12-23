@@ -28,6 +28,16 @@ release's `SHA256SUMS`, unpacks it to `~/.fab-mill/versions/<version>` and write
 You can also download an archive from [Releases](https://github.com/fabPlane/fabmill/releases), extract it and run
 `./fab-mill`.
 
+## Job server
+
+```sh
+fab-mill service install --name "Workshop mill"
+```
+
+runs fab_mill in the background as a kind of print server: fabDesk on another computer sends it jobs and watches them over
+the network. It drives the simulator only for now. To have OpenClaw set it up, run
+`openclaw skills install git:fabPlane/fabmill`. See [docs/job-server.md](docs/job-server.md).
+
 ## Web app
 
 ```sh

@@ -1,0 +1,19 @@
+{
+  "name": "@fab-mill/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "types": "./src/index.ts",
+  "dependencies": {
+    "@fab-mill/bridge": "workspace:*",
+    "@fab-mill/core": "workspace:*",
+    "@fab-mill/pipeline": "workspace:*",
+    "@fab-mill/protocol": "workspace:*",
+    "@fab-mill/simulator": "workspace:*",
+    "hono": "^4.13.7",
+    "zod": "4.6.7"
+  }
+}
