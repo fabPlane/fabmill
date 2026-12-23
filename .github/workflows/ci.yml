@@ -35,3 +35,14 @@ jobs:
           (cd dist/release && sha256sum *.tar.gz > SHA256SUMS)
           FAB_MILL_BASE_URL="file://$PWD/dist/release" FAB_MILL_HOME="$RUNNER_TEMP/fm" FAB_MILL_BIN_DIR="$RUNNER_TEMP/bin" sh install.sh
           "$RUNNER_TEMP/bin/fab-mill" --version
+
+      - name: Run the installed job server as a background service
+        run: |
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)" FAB_MILL_HOME="$RUNNER_TEMP/fm"
+          sudo loginctl enable-linger "$USER"
+          fm="$RUNNER_TEMP/bin/fab-mill"
+          "$fm" service install --host 127.0.0.1 --sim-speed 5000 >/dev/null
+          "$fm" submit examples/sample-pcb-job.gcode
+          for _ in $(seq 60); do "$fm" status | grep -q completed && break; sleep 1; done
+          "$fm" status | grep completed
+          "$fm" service uninstall

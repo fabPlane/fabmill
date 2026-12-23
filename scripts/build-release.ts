@@ -121,7 +121,7 @@ if (argv[0] === "--version" || argv[0] === "-v") {
   process.exit(0);
 }
 
-runWebCli(argv, { client, examplesDir }).then(
+runWebCli(argv, { client, examplesDir, version: ${JSON.stringify(version)} }).then(
   () => process.exit(0),
   (err) => {
     console.error(\`error: \${err instanceof Error ? err.message : String(err)}\`);

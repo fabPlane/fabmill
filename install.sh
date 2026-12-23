@@ -102,6 +102,7 @@ esac
 DEST="$HOME_DIR/versions/$INSTALLED"
 rm -rf "$DEST"
 mkdir -p "$HOME_DIR/versions" "$BIN_DIR"
+BIN_DIR=$(cd "$BIN_DIR" && pwd)
 mv "$TMP/pkg" "$DEST"
 ln -sfn "versions/$INSTALLED" "$HOME_DIR/current"
 
@@ -113,7 +114,8 @@ fi
 cat >"$BIN_DIR/$NAME" <<EOF
 #!/bin/sh
 # fab-mill launcher written by install.sh. Re-run the installer to upgrade.
-FAB_MILL_HOME="\${FAB_MILL_HOME:-$HOME_DIR}"
+export FAB_MILL_HOME="\${FAB_MILL_HOME:-$HOME_DIR}"
+export FAB_MILL_LAUNCHER="$BIN_DIR/$NAME"
 export FAB_MILL_EXAMPLES_DIR="\${FAB_MILL_EXAMPLES_DIR:-\$FAB_MILL_HOME/current/examples}"
 $RUN
 EOF
@@ -126,3 +128,4 @@ case ":$PATH:" in
   *) say "add $BIN_DIR to your PATH, e.g.: export PATH=\"$BIN_DIR:\$PATH\"" ;;
 esac
 say "start it with: $NAME   (then open http://127.0.0.1:4320)"
+say "or accept jobs over the network: $NAME service install"
