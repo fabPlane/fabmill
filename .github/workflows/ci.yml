@@ -25,7 +25,9 @@ jobs:
         run: bun run typecheck
 
       - name: Test
-        run: bun test
+        # Separate files use isolated worker processes; keep slow simulator tests
+        # unchanged while overlapping their waits. Bound workers for hosted CPUs.
+        run: bun test --parallel=4
 
       - name: Build and smoke-test release archives
         run: bun scripts/build-release.ts build --out dist/release
