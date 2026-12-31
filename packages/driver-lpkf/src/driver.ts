@@ -72,6 +72,8 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   private machineEvent: string | null = null;
   /** Bumped by every stop; a running job ends when it changes. */
   private stopCount = 0;
+  /** Alarm bit of the last status word. */
+  private alarmActive = false;
   private stopping: Promise<void> | null = null;
   /** Machine actions and jobs in progress. */
   private activeOps = 0;
@@ -321,16 +323,17 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   /**
    * Stop motion, clear the controller's buffer and turn the spindle off, ahead of everything
    * else. The pending request and all queued ones fail with `reason`, so no motion command can
-   * follow the stop. Concurrent calls share one stop sequence.
+   * follow the stop. Concurrent calls share one stop sequence. With `keepAlarm` the buffer is
+   * not cleared, because that command also clears an alarm, which is the operator's to do.
    */
-  private stopMachine(reason: ToolError): Promise<void> {
-    this.stopping ??= this.sendStop(reason).finally(() => (this.stopping = null));
+  private stopMachine(reason: ToolError, keepAlarm = false): Promise<void> {
+    this.stopping ??= this.sendStop(reason, keepAlarm).finally(() => (this.stopping = null));
     return this.stopping;
   }
 
-  private async sendStop(reason: ToolError): Promise<void> {
+  private async sendStop(reason: ToolError, keepAlarm: boolean): Promise<void> {
     this.stopCount++;
-    const commands = [...this.dialect.abort(), ...this.dialect.spindle(0)];
+    const commands = [...(keepAlarm ? this.dialect.feedHold() : this.dialect.abort()), ...this.dialect.spindle(0)];
     const replies = await this.link.preempt(this.payloads(commands), reason);
     this.spindleRpm = 0;
     const errors = replies.flatMap((r) => r.tokens).filter((t) => t.kind === "error");
@@ -381,7 +384,9 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
       }
     }
     this.lastPosition = { ...mpos };
-    return { bits: this.dialect.parseStatusWord(word), mpos };
+    const bits = this.dialect.parseStatusWord(word);
+    this.alarmActive = bits.alarm;
+    return { bits, mpos };
   }
 
   async status(): Promise<MachineStatus> {
@@ -621,13 +626,14 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
       // G10 inside the program updates the host-side origin (even if the job stopped early).
       if (lastTranslator) Object.assign(this.origin, lastTranslator.origin);
     }
-    // Report only once the stop has gone out. A fault that sent no stop itself (heartbeat found
-    // lost between commands, no reply) still needs one; E<n> rejections are left as they were.
+    // Report only once the stop has gone out. A failure that sent no stop itself (a refused
+    // command, an alarm, no reply) still needs one, or the spindle would be left running.
     if (this.stopCount !== stopsBefore) {
       await this.stopping?.catch(() => undefined);
       this.spindleRpm = 0;
-    } else if (cancelled || (errors.length > 0 && this.errorLog.length === errBase && this.transport.isOpen)) {
-      await this.stopMachine(new ToolError("cancelled", "LPKF: stopped")).catch(() => undefined);
+    } else if (cancelled || (errors.length > 0 && this.transport.isOpen)) {
+      const alarm = this.alarmActive || this.errorLog.slice(errBase).some((code) => code >= 100);
+      await this.stopMachine(new ToolError("cancelled", "LPKF: stopped"), !cancelled && alarm).catch(() => undefined);
       this.spindleRpm = 0;
     }
     return { ok: errors.length === 0 && !cancelled, linesSent: sent, linesTotal: total, errors, cancelled, durationMs: Date.now() - started };

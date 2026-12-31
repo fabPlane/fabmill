@@ -3,7 +3,7 @@ import { createVirtualPair } from "@fab-mill/core";
 import { LpkfDriver, LpkfSmcu2Driver, decodeTelegram, encodeTelegram, type LpkfDriverOptions } from "../src";
 
 /** Numbered controller driven by the test: `onMove` decides whether a PA completes. */
-async function controller(onMove: (n: number) => "complete" | "stall", options: LpkfDriverOptions = {}) {
+async function controller(onMove: (n: number) => "complete" | "stall" | `E${number};`, options: LpkfDriverOptions = {}) {
   const [host, peer] = createVirtualPair();
   const sent: string[] = [];
   const acks: number[] = [];
@@ -33,9 +33,11 @@ async function controller(onMove: (n: number) => "complete" | "stall", options: 
       sent.push(command);
       reply(t.f1, 2);
       const result = command === "OS;" ? "0;" : command === "!RV21;" ? "2;" : command.startsWith("!ON") ? "0;" : "E0;";
-      const complete = () => reply(t.f1, 0, id + result);
-      if (command.startsWith("PA") && onMove(++moves) === "stall") stalled = complete;
-      else complete();
+      const complete = (r = result) => reply(t.f1, 0, id + r);
+      const move = command.startsWith("PA") ? onMove(++moves) : "complete";
+      if (move === "stall") stalled = complete;
+      else if (move === "complete") complete();
+      else complete(move);
     }
   });
   const driver = new LpkfDriver(host, { model: "S63", pollIntervalMs: 0, ackTimeoutMs: 200, ...options });
@@ -68,6 +70,24 @@ test("an event mid-batch stops the spindle and no motion follows", async () => {
   expect(result).toMatchObject({ ok: false, cancelled: false });
   expect(result.errors.join()).toMatch(/machine event E7;.*Reconnect/);
   expect(c.afterStop()).toEqual(STOP);
+  await c.driver.disconnect();
+});
+
+test("a refused command ends the job with a stop and spindle-off", async () => {
+  const c = await controller((n) => (n === 3 ? "E1;" : "complete"));
+  const result = await within(c.driver.runProgram(MOVES));
+  expect(result).toMatchObject({ ok: false, cancelled: false });
+  expect(result.errors.join()).toMatch(/LPKF E1:/);
+  expect(c.afterStop()).toEqual(STOP);
+  expect((await within(c.driver.runProgram(["G0 X5"]))).ok).toBe(true);
+  await c.driver.disconnect();
+});
+
+test("an alarm turns the spindle off without clearing the alarm", async () => {
+  const c = await controller((n) => (n === 3 ? "E102;" : "complete"));
+  const result = await within(c.driver.runProgram(MOVES));
+  expect(result.errors.join()).toMatch(/LPKF E102:/);
+  expect(c.afterStop()).toEqual(["!ST;", "!RM0;"]);
   await c.driver.disconnect();
 });
 
