@@ -1,0 +1,148 @@
+namespace fabcam
+
+// Offline parity port of packages/cam/src/dfm.ts. Preserves copper-island
+// index/traversal order, exact threshold classification and output rounding.
+@derive(Copy, std.Json) pub struct Point { x: f64, y: f64 }
+pub struct Polygon { outer: Vec<Point>, holes: Vec<Vec<Point>> }
+@derive(Copy) pub struct Seg { a: Point, b: Point, island: u64, minx: f64, maxx: f64, miny: f64, maxy: f64 }
+@derive(Copy) pub struct Closest { dist: f64, p: Point, q: Point }
+@derive(Copy) priv struct Best { gap: f64, a: Point, b: Point, i: u64, j: u64, order: u64 }
+priv struct Cell { gx: i64, gy: i64, segs: Vec<u64> }
+@derive(std.Json) pub struct Finding { gap: f64, at: Point, a: Point, b: Point, islands: Vec<u64>, severity: str }
+@derive(std.Json) pub struct Histogram { below: f64, count: u64 }
+@derive(std.Json) pub struct Report {
+    @std.Json(rename: "toolDiameter") diameter: f64,
+    @std.Json(rename: "errorBelow") error_below: f64,
+    @std.Json(rename: "warnBelow") warn_below: f64,
+    @std.Json(rename: "minClearance") min_clearance: Option<f64>,
+    violations: u64, marginal: u64, findings: Vec<Finding>, histogram: Vec<Histogram>, islands: u64,
+}
+pub enum Bad { Invalid, TooLarge }
+
+priv fn smaller(a: f64,b: f64)->f64 { if a < b {a} else {b} }
+priv fn larger(a: f64,b: f64)->f64 { if a > b {a} else {b} }
+priv fn midpoint(a: Point,b: Point)->Point { Point {x:(a.x+b.x)/2.0,y:(a.y+b.y)/2.0} }
+priv fn r4(n: f64)->f64 { (n*10000.0 + 0.5).floor()/10000.0 }
+priv fn rounded(p: Point)->Point { Point{x:r4(p.x),y:r4(p.y)} }
+priv fn distance(a: Point,b: Point)->f64 {
+    let x=(a.x-b.x).abs(); let y=(a.y-b.y).abs();let m=larger(x,y)
+    if m==0.0 { return 0.0 }
+    let q=x/m;let r=y/m
+    (q*q+r*r).sqrt()*m
+}
+pub fn segment(a:Point,b:Point,island:u64)->Seg {
+    Seg {a:a,b:b,island:island,minx:smaller(a.x,b.x),maxx:larger(a.x,b.x),miny:smaller(a.y,b.y),maxy:larger(a.y,b.y)}
+}
+priv fn closest_on(p:Point,s:Seg)->Point {
+    let dx=s.b.x-s.a.x;let dy=s.b.y-s.a.y;let len=dx*dx+dy*dy;
+    let t=if len>0.0 {larger(0.0,smaller(1.0,((p.x-s.a.x)*dx+(p.y-s.a.y)*dy)/len))} else {0.0}
+    Point {x:s.a.x+t*dx,y:s.a.y+t*dy}
+}
+pub fn seg_seg(s:Seg,t:Seg)->Closest {
+    // Existing TS implementation considers endpoints projected onto the other
+    // segment. Preserve it rather than claiming general intersecting geometry.
+    let first=closest_on(s.a,t)
+    let best=Closest {dist:distance(s.a,first),p:s.a,q:first}
+    let q=closest_on(s.b,t);let d=distance(s.b,q)
+    if d<best.dist { best=Closest{dist:d,p:s.b,q:q} }
+    let p=closest_on(t.a,s);let d2=distance(p,t.a)
+    if d2<best.dist { best=Closest{dist:d2,p:p,q:t.a} }
+    let p2=closest_on(t.b,s);let d3=distance(p2,t.b)
+    if d3<best.dist { best=Closest{dist:d3,p:p2,q:t.b} }
+    best
+}
+priv fn collect_ring(ring:[Point],island:u64,mut segs:Vec<Seg>) {
+    for i in 0..ring.len() {
+        let p=ring[i];let q=ring[(i+1)%ring.len()]
+        if p.x==q.x && p.y==q.y { continue }
+        segs.push(segment(p,q,island))
+    }
+}
+priv fn in_ring(ring:[Point],p:Point)->bool {
+    if ring.len()==0 { return false }
+    let c=false;let j=ring.len()-1
+    for i in 0..ring.len(){let a=ring[i];let b=ring[j];
+        if (a.y>p.y)!=(b.y>p.y) && p.x<((b.x-a.x)*(p.y-a.y))/(b.y-a.y)+a.x {c=!c}
+        j=i
+    }
+    c
+}
+priv fn inside(board:[Polygon],p:Point)->bool {
+    if board.len()==0 { return true }
+    for poly in board {
+        if !in_ring(poly.outer,p) {continue}
+        let hole=false
+        for h in poly.holes { if in_ring(h,p) {hole=true;break} }
+        if !hole {return true}
+    }
+    false
+}
+pub fn check_clearances(copper:[Polygon],board:[Polygon],d:f64,warn_factor:f64,max_findings:u64)->Report fails {Bad} {
+    let search=d*warn_factor
+    if !d.is_finite() || d<=0.0 || !search.is_finite() || search<=0.0 || max_findings>100000 { fail .Invalid }
+    let cell=larger(search,0.05)
+    let segs:Vec<Seg> = []
+    for i in 0..copper.len(){
+        collect_ring(copper[i].outer,i,mut segs)
+        for h in copper[i].holes {collect_ring(h,i,mut segs)}
+    }
+    // Preserve JS Map insertion order independently of Blood's hash-table
+    // iteration semantics. Numeric grid keys avoid repeated string allocations.
+    let grid:Map<(i64,i64),u64> = Map.new()
+    let cells:Vec<Cell> = []
+    let memberships=0u64
+    for i in 0..segs.len(){let s=segs[i]
+        let x0=(s.minx/cell).floor().to_i64();let x1=(s.maxx/cell).floor().to_i64()
+        let y0=(s.miny/cell).floor().to_i64();let y1=(s.maxy/cell).floor().to_i64()
+        for gx in x0..x1+1 { for gy in y0..y1+1 {
+            memberships+=1
+            if memberships>10000000 {fail .TooLarge}
+            if grid.lookup((gx,gy)) is .Some(idx){cells[idx].segs.push(i)}
+            else {grid.insert((gx,gy),cells.len());cells.push(Cell{gx:gx,gy:gy,segs:[i]})}
+        }}
+    }
+    let pair_index:Map<(u64,u64),u64> = Map.new()
+    let best:Vec<Best> = []
+    let candidates=0u64
+    let neighbours:[(i64,i64);5]=[(0,0),(1,0),(0,1),(1,1),(1,-1)]
+    for bucket in cells {
+        for (ox,oy) in neighbours {
+            if grid.lookup((bucket.gx+ox,bucket.gy+oy)) is .Some(other_idx) {
+                let other=cells[other_idx].segs
+                for ii in 0..bucket.segs.len(){let s=segs[bucket.segs[ii]]
+                    let begin=if ox==0 && oy==0 {ii+1} else {0u64}
+                    for jj in begin..other.len(){
+                        candidates+=1
+                        if candidates>500000000 {fail .TooLarge}
+                        let t=segs[other[jj]]
+                        if s.island==t.island {continue}
+                        if s.minx-t.maxx>search || t.minx-s.maxx>search || s.miny-t.maxy>search || t.miny-s.maxy>search {continue}
+                        let r=seg_seg(s,t)
+                        if r.dist>=search {continue}
+                        let i=std.num.min<u64>(s.island,t.island);let j=std.num.max<u64>(s.island,t.island)
+                        let a=if s.island==i {r.p}else{r.q};let b=if s.island==i {r.q}else{r.p}
+                        if pair_index.lookup((i,j)) is .Some(idx){
+                            if r.dist<best[idx].gap {best[idx]=Best{gap:r.dist,a:a,b:b,i:i,j:j,order:idx}}
+                        } else {
+                            if best.len()>=1000000 {fail .TooLarge}
+                            let idx=best.len();pair_index.insert((i,j),idx)
+                            best.push(Best{gap:r.dist,a:a,b:b,i:i,j:j,order:idx})
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let all:Vec<Best> = []
+    for f in best {if inside(board,midpoint(f.a,f.b)){all.push(f)}}
+    // JS sort is stable; tie-break matching insertion order.
+    all.sort_by {a,b=> if a.gap<b.gap {.Less} else if a.gap>b.gap {.Greater} else {a.order.cmp(b.order)}}
+    let findings:Vec<Finding> = [];let hist:Vec<Histogram> = [];let violations=0u64;let marginal=0u64
+    for f in all {
+        if f.gap<d {violations+=1}else if f.gap<search {marginal+=1}
+        if findings.len()<max_findings {findings.push(Finding{gap:r4(f.gap),at:rounded(midpoint(f.a,f.b)),a:rounded(f.a),b:rounded(f.b),islands:[f.i,f.j],severity:if f.gap<d {"error"}else{"warning"}})}
+    }
+    let edges:[f64;8]=[0.05,0.1,0.15,0.2,0.25,0.3,0.4,0.5];let prev=0.0;let first=true
+    for e in edges {if e<=search+1e-9 || e==0.05 {let count=0u64;for f in all{if f.gap<e&&(first||f.gap>=prev){count+=1}};hist.push(Histogram{below:e,count:count});prev=e;first=false}}
+    Report{diameter:d,error_below:d,warn_below:r4(search),min_clearance:if all.len()>0{.Some(r4(all[0].gap))}else{.None},violations:violations,marginal:marginal,findings:move findings,histogram:move hist,islands:copper.len()}
+}

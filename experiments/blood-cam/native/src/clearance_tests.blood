@@ -1,0 +1,31 @@
+namespace fabcam
+
+priv fn sq(x:f64,y:f64,w:f64)->Polygon { Polygon { outer:[Point{x:x,y:y},Point{x:x+w,y:y},Point{x:x+w,y:y+w},Point{x:x,y:y+w}], holes:[] } }
+
+test "known gap reports exact severity and minimum" {
+    let copper:Vec<Polygon> = [sq(0.0,0.0,1.0),sq(1.09,0.0,1.0)]
+    let r=check_clearances(copper,[],0.2,1.25,500)?
+    assert r.violations==1 && r.marginal==0 && r.findings.len()==1
+    assert r.min_clearance is .Some(v) && (v-0.09).abs()<1e-10
+    assert r.findings[0].severity=="error"
+    assert r.findings[0].islands[0]==0 && r.findings[0].islands[1]==1
+}
+
+test "outside board filtered and cap does not alter counts" {
+    let copper:Vec<Polygon> = [sq(0.0,0.0,1.0),sq(1.09,0.0,1.0)]
+    let cropped:Vec<Polygon> = [sq(10.0,10.0,1.0)]
+    let r=check_clearances(copper,cropped,0.2,1.25,500)?
+    assert r.violations==0 && r.min_clearance is .None
+    let capped=check_clearances(copper,[],0.2,1.25,0)?
+    assert capped.violations==1 && capped.findings.len()==0
+}
+
+test "endpoint-projection distance matches source" {
+    let s=segment(Point{x:0.0,y:0.0},Point{x:1.0,y:0.0},0)
+    let t=segment(Point{x:0.5,y:0.3},Point{x:2.0,y:0.3},1)
+    assert (seg_seg(s,t).dist-0.3).abs()<1e-12
+}
+
+test "truncated frame rejected" {
+    assert (try {let _=run_frame("FCAM")?;false} catch {Bad.Invalid=>true,Bad.TooLarge=>false})
+}
