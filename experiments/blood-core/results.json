@@ -1,0 +1,519 @@
+{
+  "input": {
+    "input": "traces/a13/job.gcode",
+    "lines": 5363,
+    "sha256": "ce6c09f49e37a6a6189741c0fea52bfda589e330ed0aa649d1e70b34cd8141f8",
+    "verified": [
+      "exact per-token words, f64 bits, comments, system, CRC16/CRC32",
+      "static analyzer numeric bounds and unknown axes"
+    ]
+  },
+  "parity_fixtures": [
+    {
+      "input": "traces/a13/job.gcode",
+      "lines": 5363,
+      "sha256": "ce6c09f49e37a6a6189741c0fea52bfda589e330ed0aa649d1e70b34cd8141f8",
+      "verified": [
+        "exact per-token words, f64 bits, comments, system, CRC16/CRC32",
+        "static analyzer numeric bounds and unknown axes"
+      ]
+    },
+    {
+      "input": "examples/sample-pcb-job.gcode",
+      "lines": 1252,
+      "sha256": "0b306903b544edd89b15ebc5b0cba3edca90f07fbd2cb688b56ba03a5ac4c21e",
+      "verified": [
+        "exact per-token words, f64 bits, comments, system, CRC16/CRC32",
+        "static analyzer numeric bounds and unknown axes"
+      ]
+    },
+    {
+      "input": "experiments/blood-core/edge.gcode",
+      "lines": 17,
+      "sha256": "b9bea0297dae218e2b737d4f1aac6a7ea935ff94e0acf63c75ac9657556f1857",
+      "verified": [
+        "exact per-token words, f64 bits, comments, system, CRC16/CRC32",
+        "static analyzer numeric bounds and unknown axes"
+      ]
+    },
+    {
+      "input": "experiments/blood-core/analyze-edge.gcode",
+      "lines": 22,
+      "sha256": "2ce60368dd98b4fad0abd6233f3f7d70ca41685b004eef389a54986ced119d21",
+      "verified": [
+        "exact per-token words, f64 bits, comments, system, CRC16/CRC32",
+        "static analyzer numeric bounds and unknown axes"
+      ]
+    }
+  ],
+  "random_programs": 30,
+  "random_lines": 3060,
+  "reps": 500,
+  "trials": 7,
+  "binary_bytes": {
+    "bun": 63539104,
+    "blood": 302035
+  },
+  "modes": {
+    "analyze": {
+      "summary": {
+        "bun": {
+          "wall_s": {
+            "median": 1.2011239170096815,
+            "min": 1.1803024171385914,
+            "max": 1.234546541934833
+          },
+          "cpu_s": {
+            "median": 1.55,
+            "min": 1.53,
+            "max": 1.6
+          },
+          "rss_bytes": {
+            "median": 65372160,
+            "min": 61669376,
+            "max": 68190208
+          }
+        },
+        "blood": {
+          "wall_s": {
+            "median": 0.3150311659555882,
+            "min": 0.30631099990569055,
+            "max": 0.32345791696570814
+          },
+          "cpu_s": {
+            "median": 0.3,
+            "min": 0.29,
+            "max": 0.31
+          },
+          "rss_bytes": {
+            "median": 2310144,
+            "min": 2310144,
+            "max": 2310144
+          }
+        }
+      },
+      "trials": {
+        "bun": [
+          {
+            "wall_s": 1.1803024171385914,
+            "cpu_s": 1.53,
+            "rss_bytes": 67600384
+          },
+          {
+            "wall_s": 1.200066041201353,
+            "cpu_s": 1.54,
+            "rss_bytes": 65912832
+          },
+          {
+            "wall_s": 1.198712334036827,
+            "cpu_s": 1.54,
+            "rss_bytes": 65159168
+          },
+          {
+            "wall_s": 1.2011239170096815,
+            "cpu_s": 1.55,
+            "rss_bytes": 61669376
+          },
+          {
+            "wall_s": 1.204300875077024,
+            "cpu_s": 1.55,
+            "rss_bytes": 62308352
+          },
+          {
+            "wall_s": 1.2299671659711748,
+            "cpu_s": 1.57,
+            "rss_bytes": 65372160
+          },
+          {
+            "wall_s": 1.234546541934833,
+            "cpu_s": 1.6,
+            "rss_bytes": 68190208
+          }
+        ],
+        "blood": [
+          {
+            "wall_s": 0.3123155839275569,
+            "cpu_s": 0.3,
+            "rss_bytes": 2310144
+          },
+          {
+            "wall_s": 0.30631099990569055,
+            "cpu_s": 0.29,
+            "rss_bytes": 2310144
+          },
+          {
+            "wall_s": 0.31603941693902016,
+            "cpu_s": 0.31,
+            "rss_bytes": 2310144
+          },
+          {
+            "wall_s": 0.313950875075534,
+            "cpu_s": 0.3,
+            "rss_bytes": 2310144
+          },
+          {
+            "wall_s": 0.317253541899845,
+            "cpu_s": 0.31,
+            "rss_bytes": 2310144
+          },
+          {
+            "wall_s": 0.3150311659555882,
+            "cpu_s": 0.3,
+            "rss_bytes": 2310144
+          },
+          {
+            "wall_s": 0.32345791696570814,
+            "cpu_s": 0.3,
+            "rss_bytes": 2310144
+          }
+        ]
+      },
+      "verified_output": "moves=2668000\nmachine 0 79.5 140.5\nwork 0 -0.5 60.5\nmachine 1 59.5 92.8\nwork 1 -0.5 32.8\nmachine 2 -58.400000000000006 -58.400000000000006\nwork 2 -1.8 10\nunknown 90\n"
+    },
+    "parse": {
+      "summary": {
+        "bun": {
+          "wall_s": {
+            "median": 0.7244512499310076,
+            "min": 0.7110785418190062,
+            "max": 0.7397813329007477
+          },
+          "cpu_s": {
+            "median": 0.9,
+            "min": 0.88,
+            "max": 0.91
+          },
+          "rss_bytes": {
+            "median": 48906240,
+            "min": 48381952,
+            "max": 49201152
+          }
+        },
+        "blood": {
+          "wall_s": {
+            "median": 0.2535459999926388,
+            "min": 0.2453820409718901,
+            "max": 0.25793466600589454
+          },
+          "cpu_s": {
+            "median": 0.24,
+            "min": 0.23,
+            "max": 0.24
+          },
+          "rss_bytes": {
+            "median": 2310144,
+            "min": 2310144,
+            "max": 2310144
+          }
+        }
+      },
+      "trials": {
+        "bun": [
+          {
+            "wall_s": 0.7110785418190062,
+            "cpu_s": 0.88,
+            "rss_bytes": 49201152
+          },
+          {
+            "wall_s": 0.7342244579922408,
+            "cpu_s": 0.9,
+            "rss_bytes": 49102848
+          },
+          {
+            "wall_s": 0.7182528749108315,
+            "cpu_s": 0.89,
+            "rss_bytes": 48562176
+          },
+          {
+            "wall_s": 0.7347141669597477,
+            "cpu_s": 0.9,
+            "rss_bytes": 48922624
+          },
+          {
+            "wall_s": 0.7397813329007477,
+            "cpu_s": 0.91,
+            "rss_bytes": 48906240
+          },
+          {
+            "wall_s": 0.7227544579654932,
+            "cpu_s": 0.9,
+            "rss_bytes": 48791552
+          },
+          {
+            "wall_s": 0.7244512499310076,
+            "cpu_s": 0.89,
+            "rss_bytes": 48381952
+          }
+        ],
+        "blood": [
+          {
+            "wall_s": 0.2453820409718901,
+            "cpu_s": 0.23,
+            "rss_bytes": 2310144
+          },
+          {
+            "wall_s": 0.2497049579396844,
+            "cpu_s": 0.23,
+            "rss_bytes": 2310144
+          },
+          {
+            "wall_s": 0.2533912919461727,
+            "cpu_s": 0.24,
+            "rss_bytes": 2310144
+          },
+          {
+            "wall_s": 0.25401975004933774,
+            "cpu_s": 0.24,
+            "rss_bytes": 2310144
+          },
+          {
+            "wall_s": 0.25793466600589454,
+            "cpu_s": 0.24,
+            "rss_bytes": 2310144
+          },
+          {
+            "wall_s": 0.2535459999926388,
+            "cpu_s": 0.23,
+            "rss_bytes": 2310144
+          },
+          {
+            "wall_s": 0.2548067499883473,
+            "cpu_s": 0.24,
+            "rss_bytes": 2310144
+          }
+        ]
+      },
+      "verified_output": "n=2681500 w=8019000 c=2500 s=500 sum=184152792.44975913 crc16=0 crc32=0\n"
+    },
+    "crc": {
+      "summary": {
+        "bun": {
+          "wall_s": {
+            "median": 1.206849374808371,
+            "min": 1.1925777080468833,
+            "max": 1.2168853329494596
+          },
+          "cpu_s": {
+            "median": 1.4,
+            "min": 1.38,
+            "max": 1.41
+          },
+          "rss_bytes": {
+            "median": 61014016,
+            "min": 59539456,
+            "max": 61259776
+          }
+        },
+        "blood": {
+          "wall_s": {
+            "median": 0.0919917079154402,
+            "min": 0.08961045811884105,
+            "max": 0.0929305839817971
+          },
+          "cpu_s": {
+            "median": 0.08,
+            "min": 0.08,
+            "max": 0.08
+          },
+          "rss_bytes": {
+            "median": 2277376,
+            "min": 2277376,
+            "max": 2277376
+          }
+        }
+      },
+      "trials": {
+        "bun": [
+          {
+            "wall_s": 1.1972497499082237,
+            "cpu_s": 1.4,
+            "rss_bytes": 61145088
+          },
+          {
+            "wall_s": 1.1925777080468833,
+            "cpu_s": 1.38,
+            "rss_bytes": 61259776
+          },
+          {
+            "wall_s": 1.2082175421528518,
+            "cpu_s": 1.4,
+            "rss_bytes": 61210624
+          },
+          {
+            "wall_s": 1.206849374808371,
+            "cpu_s": 1.4,
+            "rss_bytes": 60227584
+          },
+          {
+            "wall_s": 1.2168853329494596,
+            "cpu_s": 1.41,
+            "rss_bytes": 59539456
+          },
+          {
+            "wall_s": 1.1926264998037368,
+            "cpu_s": 1.39,
+            "rss_bytes": 61014016
+          },
+          {
+            "wall_s": 1.2105641670059413,
+            "cpu_s": 1.41,
+            "rss_bytes": 60932096
+          }
+        ],
+        "blood": [
+          {
+            "wall_s": 0.09115391597151756,
+            "cpu_s": 0.08,
+            "rss_bytes": 2277376
+          },
+          {
+            "wall_s": 0.09208287508226931,
+            "cpu_s": 0.08,
+            "rss_bytes": 2277376
+          },
+          {
+            "wall_s": 0.09220750001259148,
+            "cpu_s": 0.08,
+            "rss_bytes": 2277376
+          },
+          {
+            "wall_s": 0.0929305839817971,
+            "cpu_s": 0.08,
+            "rss_bytes": 2277376
+          },
+          {
+            "wall_s": 0.09059612499549985,
+            "cpu_s": 0.08,
+            "rss_bytes": 2277376
+          },
+          {
+            "wall_s": 0.08961045811884105,
+            "cpu_s": 0.08,
+            "rss_bytes": 2277376
+          },
+          {
+            "wall_s": 0.0919917079154402,
+            "cpu_s": 0.08,
+            "rss_bytes": 2277376
+          }
+        ]
+      },
+      "verified_output": "n=2681500 w=0 c=0 s=0 sum=0 crc16=89074911000 crc32=5690464822192000\n"
+    },
+    "crc-bytes": {
+      "summary": {
+        "bun": {
+          "wall_s": {
+            "median": 0.9980515418574214,
+            "min": 0.9854594999924302,
+            "max": 1.0120047079399228
+          },
+          "cpu_s": {
+            "median": 1.1600000000000001,
+            "min": 1.15,
+            "max": 1.17
+          },
+          "rss_bytes": {
+            "median": 50823168,
+            "min": 50593792,
+            "max": 51642368
+          }
+        },
+        "blood": {
+          "wall_s": {
+            "median": 0.09441712498664856,
+            "min": 0.09196079103276134,
+            "max": 0.09631066699512303
+          },
+          "cpu_s": {
+            "median": 0.08,
+            "min": 0.08,
+            "max": 0.09
+          },
+          "rss_bytes": {
+            "median": 2277376,
+            "min": 2277376,
+            "max": 2277376
+          }
+        }
+      },
+      "trials": {
+        "bun": [
+          {
+            "wall_s": 1.0120047079399228,
+            "cpu_s": 1.17,
+            "rss_bytes": 51052544
+          },
+          {
+            "wall_s": 0.9980515418574214,
+            "cpu_s": 1.1600000000000001,
+            "rss_bytes": 50823168
+          },
+          {
+            "wall_s": 0.9924969589337707,
+            "cpu_s": 1.1600000000000001,
+            "rss_bytes": 50593792
+          },
+          {
+            "wall_s": 0.9854594999924302,
+            "cpu_s": 1.15,
+            "rss_bytes": 50823168
+          },
+          {
+            "wall_s": 0.9868032501544803,
+            "cpu_s": 1.15,
+            "rss_bytes": 50905088
+          },
+          {
+            "wall_s": 1.0019735000096262,
+            "cpu_s": 1.17,
+            "rss_bytes": 50675712
+          },
+          {
+            "wall_s": 1.0006365419831127,
+            "cpu_s": 1.1600000000000001,
+            "rss_bytes": 51642368
+          }
+        ],
+        "blood": [
+          {
+            "wall_s": 0.09537620819173753,
+            "cpu_s": 0.08,
+            "rss_bytes": 2277376
+          },
+          {
+            "wall_s": 0.09506945917382836,
+            "cpu_s": 0.08,
+            "rss_bytes": 2277376
+          },
+          {
+            "wall_s": 0.09441712498664856,
+            "cpu_s": 0.08,
+            "rss_bytes": 2277376
+          },
+          {
+            "wall_s": 0.09196079103276134,
+            "cpu_s": 0.08,
+            "rss_bytes": 2277376
+          },
+          {
+            "wall_s": 0.09322416596114635,
+            "cpu_s": 0.08,
+            "rss_bytes": 2277376
+          },
+          {
+            "wall_s": 0.09269154188223183,
+            "cpu_s": 0.08,
+            "rss_bytes": 2277376
+          },
+          {
+            "wall_s": 0.09631066699512303,
+            "cpu_s": 0.09,
+            "rss_bytes": 2277376
+          }
+        ]
+      },
+      "verified_output": "n=2681500 w=0 c=0 s=0 sum=0 crc16=89074911000 crc32=5690464822192000\n"
+    }
+  }
+}

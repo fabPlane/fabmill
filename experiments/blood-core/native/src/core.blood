@@ -1,0 +1,85 @@
+namespace fabcore
+
+// Offline experiment, deliberately no controller or transport dependencies.
+// Mirrors packages/core/src/gcode.ts for ASCII inputs and crc.ts for raw bytes.
+pub struct Word { letter: u8, value: f64, text: str }
+pub struct Parsed { words: Vec<Word>, comments: Vec<str>, system: Option<str> }
+
+priv fn whitespace(c: u8) -> bool { c == 32 || (c >= 9 && c <= 13) }
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+priv fn letter(c: u8) -> bool { (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') }
+priv fn upper(c: u8) -> u8 { if c >= 'a' && c <= 'z' { c - 32u8 } else { c } }
+priv fn text(d: [u8]) -> str { std.text.from_utf8_slice(d) ?? "" }
+
+pub fn parse_line(raw: [u8]) -> Parsed fails { std.Malformed } {
+    let words: Vec<Word> = []
+    let comments: Vec<str> = []
+    let body: Vec<u8> = []
+    let i = 0u64
+    // Exactly the source's parenthesized-comment pass, before semicolon pass.
+    while i < raw.len() {
+        if raw[i] == '(' {
+            let end = raw.find_byte(i+1, raw.len(), ')')
+            if end < raw.len() {
+                comments.push(text(raw[i+1..end]).trim())
+                body.push(' ')
+                i = end + 1
+                continue
+            }
+        }
+        body.push(raw[i]); i += 1
+    }
+    let stop = std.bytes.find_byte(body, 0, body.len(), ';')
+    if stop < body.len() { comments.push(text(body[stop+1..]).trim()) }
+    let begin = 0u64
+    while begin < stop && whitespace(body[begin]) { begin += 1 }
+    let end = stop
+    while end > begin && whitespace(body[end-1]) { end -= 1 }
+    if begin < end && body[begin] == '$' {
+        return Parsed { words: move words, comments: move comments, system: .Some(text(body[begin..end])) }
+    }
+    i = begin
+    while i < end {
+        if !letter(body[i]) { i += 1; continue }
+        let c = upper(body[i]); let j = i+1
+        while j < end && whitespace(body[j]) { j += 1 }
+        let start = j
+        if j < end && (body[j] == '+' || body[j] == '-') { j += 1 }
+        let n = 0u64
+        while j < end && digit(body[j]) { j += 1; n += 1 }
+        if j < end && body[j] == '.' {
+            j += 1
+            while j < end && digit(body[j]) { j += 1; n += 1 }
+        }
+        if n == 0 { i += 1; continue }
+        let number = std.num.parse_f64_bytes(body[start..j])?
+        words.push(Word { letter: c, value: number, text: text(body[start..j]) })
+        i = j
+    }
+    Parsed { words: move words, comments: move comments, system: .None }
+}
+
+@overflow(wrap)
+pub fn table16() -> [u16; 256] {
+    let t = [0u16; 256]
+    for i in 0u64..256 { let c = i.to_u16() << 8; for _ in 0..8 { c = if c & 0x8000u16 != 0 { (c << 1) ^ 0x1021u16 } else { c << 1 } }; t[i] = c }
+    t
+}
+@overflow(wrap)
+pub fn table32() -> [u32; 256] {
+    let t = [0u32; 256]
+    for i in 0u64..256 { let c = i.to_u32(); for _ in 0..8 { c = if c & 1u32 != 0 { (c >> 1) ^ 0xedb88320u32 } else { c >> 1 } }; t[i] = c }
+    t
+}
+@overflow(wrap)
+pub fn crc16(d: [u8], t: [u16]) -> u16 {
+    let c = 0u16
+    for b in d { c = (c << 8) ^ t[((c >> 8) ^ b.to_u16()).to_u64() & 255u64] }
+    c
+}
+@overflow(wrap)
+pub fn crc32(d: [u8], t: [u32]) -> u32 {
+    let c = 0xffffffffu32
+    for b in d { c = (c >> 8) ^ t[((c ^ b.to_u32()) & 255u32).to_u64()] }
+    c ^ 0xffffffffu32
+}

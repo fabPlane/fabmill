@@ -1,0 +1,1 @@
+Package { name: "fabcore", src: ".", entry: "fabcore.main", caps: [.Fs, .Env, .Stdio] }
