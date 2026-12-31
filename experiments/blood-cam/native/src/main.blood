@@ -1,0 +1,55 @@
+namespace fabcam
+
+priv const MAX_BYTES: u64 = 64*1024*1024
+priv const MAX_POINTS: u64 = 2000000
+priv fn take_u32(mut r:std.bytes.Reader)->u64 fails {Bad} { (r.u32_le() ?? {fail .Invalid}).to_u64() }
+priv fn take_f64(mut r:std.bytes.Reader)->f64 fails {Bad} {
+    let n=std.f64.from_bits(r.u64_le() ?? {fail .Invalid})
+    if !n.is_finite() || n.abs()>10000.0 {fail .Invalid}
+    n
+}
+priv fn ring(mut r:std.bytes.Reader,mut total:u64)->Vec<Point> fails {Bad} {
+    let n=take_u32(mut r)?
+    if n>MAX_POINTS-total || n>r.remaining()/16 {fail .TooLarge}
+    total+=n
+    let v:Vec<Point> = []
+    for _ in 0..n {let x=take_f64(mut r)?;let y=take_f64(mut r)?;v.push(Point{x:x,y:y})}
+    v
+}
+priv fn polygons(mut r:std.bytes.Reader,mut total:u64)->Vec<Polygon> fails {Bad} {
+    let n=take_u32(mut r)?
+    if n>100000 || n>r.remaining()/8 {fail .TooLarge}
+    let v:Vec<Polygon> = []
+    for _ in 0..n {let outer=ring(mut r,mut total)?;let h=take_u32(mut r)?
+        if h>100000 || h>r.remaining()/4 {fail .TooLarge}
+        let holes:Vec<Vec<Point>> = []
+        for _ in 0..h {holes.push(ring(mut r,mut total)?)}
+        v.push(Polygon{outer:move outer,holes:move holes})
+    }
+    v
+}
+// FCAM v1: one bounded little-endian length-framed request, one JSON result,
+// process exits. Stdin/stdout only. Unknown versions or trailing data fail.
+pub fn run_frame(data:[u8])->str fails {Bad} {
+    let r=std.bytes.Reader.new(data)
+    let magic=r.take(4) ?? {fail .Invalid}
+    if magic!=b"FCAM" {fail .Invalid}
+    let version=take_u32(mut r)?;let bytes=take_u32(mut r)?
+    if version!=1 || bytes!=r.remaining() {fail .Invalid}
+    let reps=take_u32(mut r)?;let d=take_f64(mut r)?;let warn=take_f64(mut r)?;let mf=take_u32(mut r)?
+    if reps==0 || reps>1000 || d<=0.0 || warn<1.0 || warn>10.0 {fail .Invalid}
+    let total=0u64
+    let copper=polygons(mut r,mut total)?;let board=polygons(mut r,mut total)?
+    if r.remaining()!=0 {fail .Invalid}
+    let report=check_clearances(copper,board,d,warn,mf)?
+    for _ in 1..reps { report=check_clearances(copper,board,d,warn,mf)? }
+    std.json.encode(report)
+}
+pub fn main()->u8 needs {std.sys.Stdio} {
+    try {
+        let input=std.sys.Stdio.read_all_bytes(MAX_BYTES)?
+        let out=run_frame(input.view_of())?
+        std.sys.Stdio.write_out(out)?
+        0
+    } catch { std.sys.IoError{..}=>1, Bad.Invalid=>2, Bad.TooLarge=>3 }
+}

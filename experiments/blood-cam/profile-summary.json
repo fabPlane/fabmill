@@ -1,0 +1,491 @@
+{
+  "a13": {
+    "sampled_us": 1886709,
+    "leaf_sample_us": [
+      {
+        "function": "",
+        "file": "clipper.js",
+        "group": "clipper",
+        "us": 348332
+      },
+      {
+        "function": "generatorResume",
+        "file": "",
+        "group": "other",
+        "us": 301224
+      },
+      {
+        "function": "segSegClosest",
+        "file": "dfm.ts",
+        "group": "cam",
+        "us": 199354
+      },
+      {
+        "function": "tick",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 118807
+      },
+      {
+        "function": "checkClearances",
+        "file": "dfm.ts",
+        "group": "cam",
+        "us": 106061
+      },
+      {
+        "function": "copyDataProperties",
+        "file": "",
+        "group": "other",
+        "us": 95488
+      },
+      {
+        "function": "execGcode",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 70543
+      },
+      {
+        "function": "cloneObject",
+        "file": "",
+        "group": "other",
+        "us": 69764
+      },
+      {
+        "function": "replan",
+        "file": "motion.ts",
+        "group": "simulator",
+        "us": 61352
+      },
+      {
+        "function": "hypot",
+        "file": "",
+        "group": "other",
+        "us": 40133
+      },
+      {
+        "function": "enqueue",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 29452
+      },
+      {
+        "function": "",
+        "file": "dfm.ts",
+        "group": "cam",
+        "us": 27001
+      },
+      {
+        "function": "",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 25407
+      },
+      {
+        "function": "parseGcodeLine",
+        "file": "gcode.ts",
+        "group": "core",
+        "us": 19939
+      },
+      {
+        "function": "lerp",
+        "file": "motion.ts",
+        "group": "simulator",
+        "us": 19781
+      },
+      {
+        "function": "actual",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 18216
+      },
+      {
+        "function": "stepMove",
+        "file": "motion.ts",
+        "group": "simulator",
+        "us": 17649
+      },
+      {
+        "function": "closestOnSeg",
+        "file": "dfm.ts",
+        "group": "cam",
+        "us": 16456
+      },
+      {
+        "function": "fmt",
+        "file": "gcode-program.ts",
+        "group": "cam",
+        "us": 16405
+      },
+      {
+        "function": "anonymous",
+        "file": "",
+        "group": "other",
+        "us": 13876
+      },
+      {
+        "function": "speedScale",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 13103
+      },
+      {
+        "function": "renderTraceSvg",
+        "file": "svg.ts",
+        "group": "simulator",
+        "us": 12696
+      },
+      {
+        "function": "map",
+        "file": "",
+        "group": "other",
+        "us": 12504
+      },
+      {
+        "function": "toolChange",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 11347
+      },
+      {
+        "function": "error",
+        "file": "en.js",
+        "group": "other",
+        "us": 11138
+      }
+    ],
+    "profiled_job_runs": 10,
+    "medians_ms": {
+      "ms": 160.69043749999997,
+      "camMs": 75.77027099999992,
+      "simMs": 80.74266649999993,
+      "dfmMs": 45.0
+    },
+    "gcode_lines": 5363
+  },
+  "b02": {
+    "sampled_us": 3147945,
+    "leaf_sample_us": [
+      {
+        "function": "",
+        "file": "clipper.js",
+        "group": "clipper",
+        "us": 761103
+      },
+      {
+        "function": "generatorResume",
+        "file": "",
+        "group": "other",
+        "us": 734805
+      },
+      {
+        "function": "tick",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 291394
+      },
+      {
+        "function": "execGcode",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 176251
+      },
+      {
+        "function": "cloneObject",
+        "file": "",
+        "group": "other",
+        "us": 130490
+      },
+      {
+        "function": "replan",
+        "file": "motion.ts",
+        "group": "simulator",
+        "us": 102099
+      },
+      {
+        "function": "orderPaths",
+        "file": "path-order.ts",
+        "group": "cam",
+        "us": 95538
+      },
+      {
+        "function": "enqueue",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 90308
+      },
+      {
+        "function": "stepMove",
+        "file": "motion.ts",
+        "group": "simulator",
+        "us": 89194
+      },
+      {
+        "function": "parseGcodeLine",
+        "file": "gcode.ts",
+        "group": "core",
+        "us": 49883
+      },
+      {
+        "function": "checkClearances",
+        "file": "dfm.ts",
+        "group": "cam",
+        "us": 46356
+      },
+      {
+        "function": "",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 33704
+      },
+      {
+        "function": "filter",
+        "file": "",
+        "group": "other",
+        "us": 30320
+      },
+      {
+        "function": "runUntilIdle",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 27237
+      },
+      {
+        "function": "g",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 26541
+      },
+      {
+        "function": "inTravel",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 23787
+      },
+      {
+        "function": "lerp",
+        "file": "motion.ts",
+        "group": "simulator",
+        "us": 22460
+      },
+      {
+        "function": "copyDataProperties",
+        "file": "",
+        "group": "other",
+        "us": 22008
+      },
+      {
+        "function": "",
+        "file": "geometry.ts",
+        "group": "cam",
+        "us": 19861
+      },
+      {
+        "function": "toFixed",
+        "file": "",
+        "group": "other",
+        "us": 18710
+      },
+      {
+        "function": "speedScale",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 17773
+      },
+      {
+        "function": "renderTraceSvg",
+        "file": "svg.ts",
+        "group": "simulator",
+        "us": 13346
+      },
+      {
+        "function": "updateSpindle",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 12700
+      },
+      {
+        "function": "toolChange",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 10840
+      },
+      {
+        "function": "anonymous",
+        "file": "",
+        "group": "other",
+        "us": 10758
+      }
+    ],
+    "profiled_job_runs": 3,
+    "medians_ms": {
+      "ms": 1038.996458,
+      "camMs": 344.74350000000004,
+      "simMs": 670.3210829999999,
+      "dfmMs": 22
+    },
+    "gcode_lines": 30092
+  },
+  "b16": {
+    "sampled_us": 3579488,
+    "leaf_sample_us": [
+      {
+        "function": "",
+        "file": "clipper.js",
+        "group": "clipper",
+        "us": 1285565
+      },
+      {
+        "function": "generatorResume",
+        "file": "",
+        "group": "other",
+        "us": 478145
+      },
+      {
+        "function": "tick",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 229781
+      },
+      {
+        "function": "replan",
+        "file": "motion.ts",
+        "group": "simulator",
+        "us": 196893
+      },
+      {
+        "function": "execGcode",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 136560
+      },
+      {
+        "function": "cloneObject",
+        "file": "",
+        "group": "other",
+        "us": 110568
+      },
+      {
+        "function": "orderPaths",
+        "file": "path-order.ts",
+        "group": "cam",
+        "us": 81413
+      },
+      {
+        "function": "parseGcodeLine",
+        "file": "gcode.ts",
+        "group": "core",
+        "us": 81190
+      },
+      {
+        "function": "",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 73671
+      },
+      {
+        "function": "enqueue",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 65166
+      },
+      {
+        "function": "checkClearances",
+        "file": "dfm.ts",
+        "group": "cam",
+        "us": 55946
+      },
+      {
+        "function": "toFixed",
+        "file": "",
+        "group": "other",
+        "us": 38654
+      },
+      {
+        "function": "copyDataProperties",
+        "file": "",
+        "group": "other",
+        "us": 35033
+      },
+      {
+        "function": "renderTraceSvg",
+        "file": "svg.ts",
+        "group": "simulator",
+        "us": 32443
+      },
+      {
+        "function": "stepMove",
+        "file": "motion.ts",
+        "group": "simulator",
+        "us": 30727
+      },
+      {
+        "function": "map",
+        "file": "",
+        "group": "other",
+        "us": 30276
+      },
+      {
+        "function": "segSegClosest",
+        "file": "dfm.ts",
+        "group": "cam",
+        "us": 30048
+      },
+      {
+        "function": "speedScale",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 29306
+      },
+      {
+        "function": "fmt",
+        "file": "gcode-program.ts",
+        "group": "cam",
+        "us": 29230
+      },
+      {
+        "function": "hypot",
+        "file": "",
+        "group": "other",
+        "us": 26580
+      },
+      {
+        "function": "gText",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 26116
+      },
+      {
+        "function": "g",
+        "file": "machine.ts",
+        "group": "simulator",
+        "us": 26087
+      },
+      {
+        "function": "lerp",
+        "file": "motion.ts",
+        "group": "simulator",
+        "us": 25417
+      },
+      {
+        "function": "",
+        "file": "geometry.ts",
+        "group": "cam",
+        "us": 25292
+      },
+      {
+        "function": "makeMove",
+        "file": "motion.ts",
+        "group": "simulator",
+        "us": 22446
+      }
+    ],
+    "profiled_job_runs": 3,
+    "medians_ms": {
+      "ms": 1192.4107910000002,
+      "camMs": 535.8277079999998,
+      "simMs": 618.7750410000001,
+      "dfmMs": 48
+    },
+    "gcode_lines": 62494
+  }
+}

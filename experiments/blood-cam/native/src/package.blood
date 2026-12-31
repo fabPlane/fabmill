@@ -1,0 +1,1 @@
+Package { name: "fabcam", src: ".", entry: "fabcam.main", caps: [.Stdio] }
