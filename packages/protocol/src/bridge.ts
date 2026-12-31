@@ -39,6 +39,8 @@ export const ConnectRequestSchema = z.object({
   ]),
   /** Must be true for any transport that reaches real hardware (tcp / serial). */
   allowHardware: z.boolean().default(false),
+  /** ProtoMat model. Required for LPKF hardware sessions; simulator sessions use the preset when omitted. */
+  model: z.enum(["S62", "S63", "S64", "S103", "S104"]).optional(),
 });
 export type ConnectRequest = z.infer<typeof ConnectRequestSchema>;
 export type ConnectRequestInput = z.input<typeof ConnectRequestSchema>;

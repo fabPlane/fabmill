@@ -101,6 +101,8 @@ export const JobResultSchema = z.object({
   linesTotal: z.number().int(),
   errors: z.array(z.string()).default([]),
   cancelled: z.boolean().default(false),
+  /** A stop was sent but the machine did not confirm it: it may still be moving. Never a plain cancellation. */
+  stopUnconfirmed: z.boolean().optional(),
   durationMs: z.number(),
 });
 export type JobResult = z.infer<typeof JobResultSchema>;

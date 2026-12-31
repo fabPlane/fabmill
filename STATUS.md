@@ -17,7 +17,7 @@ part of this repo has talked to a real machine yet.
 | | ATC: M6 T (drop, pick, tool-setter calibration), G43/G43.1/G49, M490.1/M490.2 collet, M491, M493.2 | **real** | The rack, setter and tool lengths are simulated values. The real Carvera ATC script differs in detail. |
 | | Warped 1.6 mm board (0.08 mm peak-to-peak), G38.2–G38.5 (+ Makera G38.6), G32 bilinear autolevel, M370/M374/M375 | **real** | The G32 parameter form `X Y A B I J H F` is our own, modelled on Carvera's M495 A/B/I/J/H. |
 | | Text (Carvera/Smoothie), Grbl/grblHAL, Makera binary framing | **real** | Status line formats follow the Carvera status line and Grbl 1.1. Makera file upload (0xB0–0xB6) is **not** simulated; see below. |
-| | LPKF SMCU4 dialect | **provisional** | Framing and CRC are [C]. Every command's semantics is [I] or [U] (see below). |
+| | LPKF SMCU4 dialect | **provisional** | Framing and CRC are [C]. The numbered S-series dialect is the default for SMCU4 models. |
 | | Transports: VirtualTransport pair, TCP server (default port 2222), stdin REPL | **real** | |
 | | Trace recorder, SVG render, summary.json, accelerated clock | **real** | A 14-minute job simulates in about 0.2–0.6 s. |
 | `@fab-mill/cam` | RS-274X parser: FS, MO, AD (C/R/O/P), AM macros (primitives 0/1/4/5/7/20/21, expressions, variables), G01/G02/G03, G74/G75, G36/G37, D01/D02/D03, LP polarity, SR step-repeat | **real** | Not supported (each gives a warning): LM/LR/LS transforms, AB block apertures, moiré primitive 6, IPNEG, incremental coordinates. |
@@ -29,7 +29,7 @@ part of this repo has talked to a real machine yet.
 | | Serial transport | **stub + mockable** | The native `serialport` package is **not** a dependency, because native addons don't fit Bun's single-binary build. The default factory loads it dynamically and throws `ToolError("unavailable")` when it is missing, which is the case in this repo. Inject any `SerialPortLike` to use a different backend. Tests use `MockSerialPort`. |
 | `@fab-mill/driver-grbl` | Grbl 1.1 / grblHAL: banner, `$I`, `$$`, status parsing, ok/error/ALARM, character-counting (or ping-pong) streaming, real-time `? ! ~ ^X`, homing, jog (`$J=`), probing replies, tool change hook | **real** | Primary v1 target. Never run against real grblHAL hardware yet. |
 | `@fab-mill/driver-carvera` | Makera frame codec, mode detection (`echo echo`), text and framed modes, status/halt parsing, line streaming, safety refusals | **real** (sim-tested) | File upload / `play` is not implemented: jobs are streamed line by line with ok flow control, which has not been verified against a real machine. QuickLZ compression is not implemented. |
-| `@fab-mill/driver-lpkf` | SMCU4 telegram codec + CRC-32, F1/F2 slots, keep-alive, HPGL-style encoder, `E<n>;` errors | **real** codec / **provisional** dialect | See the LPKF section below. SMCU2 is a placeholder that throws `unavailable`. |
+| `@fab-mill/driver-lpkf` | SMCU4 telegram codec + CRC-32, F1/F2 slots, keep-alive, HPGL-style encoder, `E<n>;` errors | **real** codec / **provisional** dialect | See the LPKF section below. S62 uses provisional ASCII lines. |
 | `@fab-mill/bridge` | Hono HTTP + SSE + MCP, sessions, defineTool tools (machine tools are `localOnly` + `destructiveHint`) | **real** | Default `127.0.0.1:4040`. Optional bearer token via `FAB_MILL_TOKEN`. |
 | `@fab-mill/client` | Typed HTTP + SSE client | **real** | |
 | `apps/cli` | `pcb`, `connect`, `status`, `home`, `jog`, `run` (G-code or Excellon), `bridge`, `sim …` | **real** | One-shot commands; a simulator connection lasts for one command. `pcb` takes `--drill` more than once (PTH + NPTH). `bridge` stays up until SIGINT/SIGTERM. |
@@ -70,6 +70,27 @@ Grbl 1.1 numbering is used wherever Grbl has an equivalent. Simulator-only alarm
 
 ## LPKF: what is provisional
 
+Select `lpkf-s62`, `lpkf-s63`, `lpkf-s64`, `lpkf-s103` or `lpkf-s104` with
+`--sim` or in the web machine panel with the LPKF driver. For example, run
+`bun run apps/cli/src/index.ts connect --sim lpkf-s103`. The S62 simulator
+uses provisional SMCU2 ASCII lines. The other four presets use numbered SMCU4
+commands with reset, link sync, OS and RV21 identification. S63 and S64 share
+an ID. S64 and S104 IDs remain provisional. See `packages/protocol/src/lpkf.ts`
+for profile sources and `packages/driver-lpkf/test/models.test.ts` for a milling job.
+
+The numbered dialect uses zero-based axes, positive-down depths, native AA arcs,
+whole thousands of RPM and masked vacuum writes. Status bits, Z setup arguments,
+tool selection and physical operation remain unverified. Programs must supply a
+suitable work origin and tool offsets. Probing and autolevelling are unsupported.
+Hardware requires `--allow-hardware`. Select `--driver lpkf-smcu2` for S62 or
+`--driver lpkf --model S103 ` for the numbered dialect on S103.
+
+A machine event, or a stop the controller does not confirm, blocks jobs, manual motion,
+spindle start and raw commands until you reconnect. Status, stop, clear and spindle-off
+stay available. A cancelled job whose stop is not confirmed is reported as failed.
+
+### Legacy provisional SMCU4 defaults
+
 | Item | Spec label | Implementation |
 |---|---|---|
 | Telegram layout `#` CRC F1 F2 FLAGS LEN PAYLOAD CR | [C] host→machine, [I] machine→host | Implemented as specified, both directions. |
@@ -87,7 +108,7 @@ Grbl 1.1 numbering is used wherever Grbl has an equivalent. Simulator-only alarm
 | Reset pulse (modem line 500 ms, wait 3000 ms) | [C] timing, [I] purpose | Documented only; needs a transport with `setSignals`. |
 | Error code table `E<n>;` | [U] | Partial table; unknown codes are passed through. |
 | G-code subset | n/a | G0/G1 (with Z mapped to `!ZP`/`PU` and `!ZA`/`PD`), G4, G10, G20/21, G90/91, M3/M5, M6, M7–M9 (vacuum). G38 probing, G32, G28/G30, G92 and G55+ are rejected before anything is sent, so the CAM drill job's surface probe has to be left out for LPKF. |
-| SMCU2 (S62/S100) framing | [U] | Placeholder that throws `unavailable`. |
+
 
 ### Still needs hardware verification
 

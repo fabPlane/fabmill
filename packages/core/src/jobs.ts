@@ -2,7 +2,7 @@
  * JobRunner: long-running work (machine jobs) with an AbortController per job, per-class
  * concurrency limits and progress callbacks. Mirrors fabDesk's apps/core jobs.ts shape.
  */
-import { ToolError, toToolError } from "./errors";
+import { ToolError, isStopUnconfirmed, toToolError } from "./errors";
 
 export type JobPhase = "queued" | "running" | "completed" | "failed" | "cancelled";
 
@@ -123,7 +123,7 @@ export class JobRunner {
         },
         (err: unknown) => {
           const te = toToolError(err);
-          const cancelled = e.controller.signal.aborted || te.code === "cancelled";
+          const cancelled = !isStopUnconfirmed(te) && (e.controller.signal.aborted || te.code === "cancelled");
           this.finish(e, cancelled ? "cancelled" : "failed", undefined, te.message);
           e.reject(cancelled ? new ToolError("cancelled", te.message) : te);
         },

@@ -57,6 +57,8 @@ export class MachinePanel {
         <div class="mrow">
           <label class="field"><span>Driver</span>
             <select id="mDriver"><option value="grbl">grbl / grblHAL</option><option value="carvera">carvera</option><option value="lpkf">lpkf (provisional)</option></select></label>
+          <label class="field"><span>LPKF model</span>
+            <select id="mModel"><option value="">preset / required on hardware</option><option>S62</option><option>S63</option><option>S64</option><option>S103</option><option>S104</option></select></label>
           <label class="field"><span>Transport</span>
             <select id="mTransport"><option value="simulator">Simulator (preset)</option>${hw ? '<option value="tcp">TCP (hardware)</option><option value="serial">Serial (hardware)</option>' : ""}</select></label>
         </div>
@@ -158,10 +160,12 @@ export class MachinePanel {
     if (kind === "tcp") transport = { kind: "tcp", host: (this.$("mAddr") as HTMLInputElement).value, port: Number((this.$("mPort") as HTMLInputElement).value || 2222) };
     if (kind === "serial") transport = { kind: "serial", path: (this.$("mAddr") as HTMLInputElement).value, baudRate: Number((this.$("mPort") as HTMLInputElement).value || 115200) };
     try {
+      const model = (this.$("mModel") as HTMLSelectElement).value;
       const info = await callTool<{ sessionId: string; transport: string; model: string }>("machine_connect", {
         driver,
         transport,
         allowHardware: kind !== "simulator" && this.d.allowHardware,
+        ...(driver === "lpkf" && model ? { model } : {}),
       });
       this.sessionId = info.sessionId;
       this.log("connected", `${info.sessionId} · ${info.model} via ${info.transport}`);

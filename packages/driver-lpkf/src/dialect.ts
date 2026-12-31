@@ -1,11 +1,7 @@
-/**
- * Smcu4Dialect: every part of the SMCU4 conversation that is [I]nferred or [U]nknown in
- * our provisional notes (STATUS.md) lives behind this interface — handshake, reply format, status word,
- * spindle, tool change, homing, abort, reset pulse. `provisionalSmcu4Dialect` matches what
- * packages/simulator/src/protocols/lpkf.ts accepts; it is NOT verified against a real machine.
- * TODO(hardware-verify): replace each method body once verified on hardware.
- */
-import { sleep, type Transport } from "@fab-mill/core";
+/** Legacy SMCU4, default numbered SMCU4 and provisional S62 line commands.
+ * All dialects retain provisional status until verified on physical hardware. */
+import { LPKF_MODELS, type LpkfModel } from "@fab-mill/protocol";
+import { ToolError, sleep, type Transport } from "@fab-mill/core";
 import { Axis, CB, GO, IN, IS, OS, RP, ST, TC, keepAlive, readPosition } from "./commands";
 import { Smcu4Flags, splitPayload, type Smcu4Telegram } from "./telegram";
 
@@ -28,6 +24,9 @@ export type Smcu4Reply =
 
 export interface Smcu4Dialect {
   readonly name: string;
+  readonly mode?: "numbered" | "ascii";
+  readonly model?: LpkfModel;
+  vacuum?(on: boolean): string;
   /** True while any part is unverified against hardware. */
   readonly provisional: boolean;
   /** Commands sent once after the link opens. */
@@ -73,7 +72,7 @@ export const provisionalSmcu4Dialect: Smcu4Dialect = {
   name: "smcu4-provisional",
   provisional: true,
 
-  // TODO(hardware-verify): real handshake unknown [I]; IN + keep-alive is our guess.
+  // TODO(hardware-verify): real handshake unknown [I]; IN + keep-alive is provisional — verify on hardware.
   handshake: () => [IN(), keepAlive(30000)],
   keepAlive: () => keepAlive(30000),
   // TODO(hardware-verify): "!IS 0" = reference all axes is [I].
@@ -128,3 +127,38 @@ export const provisionalSmcu4Dialect: Smcu4Dialect = {
     await sleep(3000);
   },
 };
+
+/** Shared provisional S-series motion mapping. S62 line replies, status bits,
+ * tool selection and the exact Z setup parameters still need hardware checks. */
+function seriesDialect(model: LpkfModel, mode: "numbered" | "ascii"): Smcu4Dialect {
+  const profile = LPKF_MODELS[model];
+  return {
+    ...provisionalSmcu4Dialect,
+    model, mode,
+    name: mode === "ascii" ? "smcu2" : "smcu4",
+    handshake: () => mode === "ascii" ? ["IN", "OS", "OI"] : ["OS", "!RV21"],
+    keepAlive: () => "",
+    home: () => ["!IS0"],
+    statusQuery: () => ["OS", "!ON0", "!ON1", "!ON2"],
+    spindle(rpm) {
+      if (!Number.isInteger(rpm / 1000) || rpm < 0 || rpm > profile.maxRpm)
+        throw new ToolError("invalid_args", `Expected whole thousands of RPM from 0 to ${profile.maxRpm}`);
+      return [`!RM${rpm / 1000}`];
+    },
+    toolChange(tool) {
+      if (!Number.isInteger(tool) || tool < 1 || tool > profile.toolSlots)
+        throw new ToolError("invalid_args", `Expected tool slot 1..${profile.toolSlots}`);
+      return [`!TC${tool}`];
+    },
+    vacuum: (on) => on ? "!WR0,8,8" : "!WR0,0,8",
+  };
+}
+
+export const provisionalSmcu2Dialect = seriesDialect("S62", "ascii");
+
+export function createSmcu4Dialect(model: string): Smcu4Dialect {
+  const key = model.toUpperCase() as LpkfModel;
+  if (LPKF_MODELS[key]?.rv21DeviceId == null)
+    throw new ToolError("invalid_args", `No SMCU4 profile for ${model}`);
+  return seriesDialect(key, "numbered");
+}

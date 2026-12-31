@@ -9,6 +9,7 @@ import { createCliRegistry } from "./registry";
 
 export interface ConnectFlags {
   driver?: string;
+  model?: string;
   sim?: string;
   protocol?: string;
   tcp?: string;
@@ -25,16 +26,30 @@ export interface Connection {
   close(): Promise<void>;
 }
 
-const SIM_PROTOCOL: Record<string, SimProtocol> = { grbl: "grblhal", carvera: "makera", lpkf: "lpkf" };
-const DEFAULT_PRESET: Record<string, string> = { grbl: "fabmill-v1", carvera: "carvera-c1", lpkf: "lpkf-s63" };
+const SIM_PROTOCOL: Record<string, SimProtocol> = { grbl: "grblhal", carvera: "makera", lpkf: "lpkf", "lpkf-smcu2": "lpkf-smcu2" };
+const DEFAULT_PRESET: Record<string, string> = { grbl: "fabmill-v1", carvera: "carvera-c1", lpkf: "lpkf-s63", "lpkf-smcu2": "lpkf-s62" };
 
 /** Simulator preset implied by the flags: --sim <preset>, else the driver's default machine. */
 export function simPresetFor(flags: ConnectFlags): string {
-  return flags.sim && flags.sim !== "true" ? flags.sim : (DEFAULT_PRESET[flags.driver ?? "grbl"] ?? "fabmill-v1");
+  if (flags.sim && flags.sim !== "true") return flags.sim;
+  if (flags.model) return `lpkf-${flags.model.toLowerCase()}`;
+  if (flags.protocol === "lpkf-smcu2") return "lpkf-s62";
+  if (flags.protocol === "lpkf-smcu4" || flags.protocol === "lpkf") return "lpkf-s63";
+  return DEFAULT_PRESET[flags.driver ?? "grbl"] ?? "fabmill-v1";
 }
 
 export async function openConnection(flags: ConnectFlags): Promise<Connection> {
-  const driverId = flags.driver ?? "grbl";
+  const hardware = Boolean(flags.tcp || flags.serial);
+  const preset = simPresetFor(flags);
+  const inferred = !hardware && preset.startsWith("lpkf-") ? preset.slice(5).toUpperCase() : undefined;
+  const model = flags.model?.toUpperCase() ?? inferred;
+  const driverId = flags.driver ?? (model === "S62" ? "lpkf-smcu2" : model ? "lpkf" : "grbl");
+  if (flags.model && inferred && model !== inferred)
+    throw new ToolError("invalid_args", "Model and preset disagree");
+  if (model && driverId.startsWith("lpkf") && (driverId === "lpkf-smcu2") !== (model === "S62"))
+    throw new ToolError("invalid_args", "Use lpkf-smcu2 for S62 and lpkf for SMCU4");
+  if (hardware && driverId.startsWith("lpkf") && !flags.model)
+    throw new ToolError("invalid_args", "LPKF hardware requires --model S62|S63|S64|S103|S104");
   const factory = createCliRegistry().get(driverId);
   let transport: Transport;
   let sim: Simulator | null = null;
@@ -48,15 +63,23 @@ export async function openConnection(flags: ConnectFlags): Promise<Connection> {
     transport = createSerialTransport({ path: flags.serial, baudRate: Number(flags.baud ?? 115200) });
     describe = `serial ${flags.serial}`;
   } else {
-    const preset = simPresetFor(flags);
     sim = createSimulator({ preset });
     const protocol = (flags.protocol as SimProtocol | undefined) ?? SIM_PROTOCOL[driverId]!;
     transport = sim.connect(protocol).transport;
     describe = `simulator ${preset} (${protocol})`;
   }
   assertHardwareAllowed(transport, flags["allow-hardware"] ?? false);
-  const driver = factory.create(transport, driverId === "grbl" ? { pollIntervalMs: 0 } : {});
-  await driver.connect();
+  const driver = factory.create(transport, {
+    ...(driverId === "grbl" ? { pollIntervalMs: 0 } : {}),
+    ...(driverId.startsWith("lpkf") && model ? { model } : {}),
+  });
+  try {
+    await driver.connect();
+  } catch (err) {
+    await driver.disconnect().catch(() => {});
+    sim?.stop();
+    throw err;
+  }
   return {
     driver,
     transport,

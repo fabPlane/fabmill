@@ -1,5 +1,5 @@
 /**
- * G-code subset → SMCU4 commands (provisional mapping, all [I]). The machine works in machine
+ * G-code subset → ProtoMat commands (legacy syntax shown below). The machine works in machine
  * coordinates; the work origin (G10 L2/L20, setWorkOrigin) is kept on the host.
  *
  *   G0/G1 XY        → PA x,y   (rapid = head up "PU", feed = head down "PD" at the current Z)
@@ -15,8 +15,8 @@
  *   G55–G59, G93, M0/M1, M4, other M codes. G20 (inch) is converted.
  * Moves with both XY and Z go Z-up first, or XY first then Z-down.
  */
-import { ToolError, parseGcodeLine, wordValue, type ParsedLine } from "@fab-mill/core";
-import type { Vec3 } from "@fab-mill/protocol";
+import { ToolError, assertPointWithinTravel, parseGcodeLine, wordValue, type ParsedLine } from "@fab-mill/core";
+import { LPKF_MODELS, type Travel, type Vec3 } from "@fab-mill/protocol";
 import {
   AA,
   Axis,
@@ -44,6 +44,7 @@ export type TranslateStep =
 
 export interface TranslatorOptions {
   dialect: Smcu4Dialect;
+  travel?: Travel;
   stepsPerMm: number;
   /** Machine coordinates of work zero. */
   origin: Vec3;
@@ -56,7 +57,7 @@ export interface TranslatorOptions {
 
 const EPS = 1e-6;
 const unavailable = (raw: string, why: string) =>
-  new ToolError("unavailable", `LPKF (provisional SMCU4): ${why}: "${raw.trim()}"`);
+  new ToolError("unavailable", `LPKF: ${why}: "${raw.trim()}"`);
 
 export class GcodeTranslator {
   readonly origin: Vec3;
@@ -72,10 +73,12 @@ export class GcodeTranslator {
   private sentFeed = -1;
   private spindleS = 0;
   private tool = 0;
+  private readonly travel: Travel | undefined;
   private readonly dialect: Smcu4Dialect;
   private readonly stepsPerMm: number;
 
   constructor(opts: TranslatorOptions) {
+    this.travel = opts.travel;
     this.dialect = opts.dialect;
     this.stepsPerMm = opts.stepsPerMm;
     this.origin = { ...opts.origin };
@@ -87,7 +90,7 @@ export class GcodeTranslator {
   /** Commands that put the head into a known (up) state at the current Z. */
   prelude(): TranslateStep[] {
     this.headDown = false;
-    return [this.c(ZP(this.st(this.pos.z), Axis.Z)), this.c(PU())];
+    return this.zMove(this.pos.z, true);
   }
 
   /** After a sync: the machine's position is authoritative and the head is up. */
@@ -101,7 +104,7 @@ export class GcodeTranslator {
   }
 
   private c(command: string): TranslateStep {
-    return { kind: "cmd", command };
+    return { kind: "cmd", command: this.dialect.mode ? command.replace(/\s/g, "") : command };
   }
 
   translate(raw: string): TranslateStep[] {
@@ -139,7 +142,7 @@ export class GcodeTranslator {
     const s = wordValue(line, "S");
     if (s !== undefined) this.spindleS = s;
     const t = wordValue(line, "T");
-    if (t !== undefined) this.tool = Math.trunc(t);
+    if (t !== undefined) this.tool = t;
 
     for (const m of ms) out.push(...this.mcode(raw, m));
 
@@ -156,9 +159,11 @@ export class GcodeTranslator {
     for (const m of [0, 1, 2, 3]) if (g(m)) this.motion = m;
     if (g(80)) this.motion = -1;
     const hasAxis = ["X", "Y", "Z"].some((a) => wordValue(line, a) !== undefined);
-    if (!hasAxis) return out;
+    const fullCircle = (this.motion === 2 || this.motion === 3) && line.words.some(w => "IJ".includes(w.letter));
+    if (!hasAxis && !fullCircle) return out;
     if (this.motion < 0) throw unavailable(raw, "axis words without a motion mode");
     const target = this.target(line, g(53));
+    if (this.travel) assertPointWithinTravel(target, this.travel);
     if (this.motion === 0 || this.motion === 1) out.push(...this.linear(target, this.motion === 0));
     else out.push(...this.arc(raw, line, target, this.motion === 2));
     return out;
@@ -167,6 +172,7 @@ export class GcodeTranslator {
   private system(raw: string, sys: string): TranslateStep[] {
     const u = sys.trim().toUpperCase();
     if (u === "$H") {
+      this.pos = { x: 0, y: 0, z: 0 };
       this.headDown = false;
       return [...this.dialect.home().map((c) => this.c(c)), { kind: "sync", reason: "homing" }];
     }
@@ -194,8 +200,8 @@ export class GcodeTranslator {
         { kind: "sync", reason: "tool change" },
       ];
     }
-    if (is(8) || is(801)) return [this.c(WR(LpkfPorts.VACUUM, 1))];
-    if (is(9) || is(802)) return [this.c(WR(LpkfPorts.VACUUM, 0))];
+    if (is(8) || is(801)) return [this.c(this.dialect.vacuum?.(true) ?? WR(LpkfPorts.VACUUM, 1))];
+    if (is(9) || is(802)) return [this.c(this.dialect.vacuum?.(false) ?? WR(LpkfPorts.VACUUM, 0))];
     if (is(2) || is(30)) return [];
     if (is(7) || is(821) || is(822)) return [{ kind: "message", text: `ignored M${m} (no such output on LPKF)` }];
     if (is(4)) throw unavailable(raw, "counter-clockwise spindle (M4) is not supported");
@@ -233,12 +239,22 @@ export class GcodeTranslator {
     if (this.feed <= 0 || this.feed === this.sentFeed) return [];
     this.sentFeed = this.feed;
     const v = feedToUmPerS(this.feed);
-    return [this.c(VS(v)), this.c(VZ(v, Axis.Z))];
+    return this.dialect.mode ? [this.c(VS(v))] : [this.c(VS(v)), this.c(VZ(v, Axis.Z))];
   }
 
   private zMove(z: number, rapid: boolean): TranslateStep[] {
     const out: TranslateStep[] = [];
-    if (rapid) {
+    if (this.dialect.mode) {
+      // Positive depth on the wire. SR range and CM mode values are provisional.
+      const depth = this.st(-z);
+      if (!rapid) out.push(...this.feedCmds());
+      if (this.dialect.mode === "numbered") {
+        const max = this.st(LPKF_MODELS[this.dialect.model!].travel.z);
+        out.push(this.c(`!SR0,${max},2`), this.c(`!ZA${depth},2`), this.c(`!CM${rapid ? 0 : 1},2`));
+      } else out.push(this.c(`!ZA${depth},2`));
+      out.push(this.c(`!VZ${feedToUmPerS(this.feed || 300)},2`), this.c(rapid ? PU() : PD()));
+      this.headDown = !rapid;
+    } else if (rapid) {
       out.push(this.c(ZP(this.st(z), Axis.Z)), this.c(PU()));
       this.headDown = false;
     } else {
@@ -254,9 +270,10 @@ export class GcodeTranslator {
   private headFor(rapid: boolean): TranslateStep[] {
     if (rapid && this.headDown) {
       this.headDown = false;
-      return [this.c(ZP(this.st(this.pos.z), Axis.Z)), this.c(PU())];
+      return this.zMove(this.pos.z, true);
     }
     if (!rapid && !this.headDown) {
+      if (this.dialect.mode) return this.zMove(this.pos.z, false);
       this.headDown = true;
       return [...this.feedCmds(), this.c(ZA(this.st(this.pos.z), Axis.Z)), this.c(PD())];
     }
@@ -292,7 +309,7 @@ export class GcodeTranslator {
       const h2 = r * r - (d / 2) ** 2;
       if (d < EPS || h2 < -1e-6) throw new ToolError("invalid_args", `invalid arc radius: "${raw.trim()}"`);
       let h = Math.sqrt(Math.max(0, h2)) / d;
-      if (!cw) h = -h;
+      if (cw) h = -h;
       if (r < 0) h = -h;
       cx = sx + dx / 2 - h * dy;
       cy = sy + dy / 2 + h * dx;
@@ -308,6 +325,19 @@ export class GcodeTranslator {
     if (cw) {
       if (sweep >= -1e-9) sweep -= 2 * Math.PI;
     } else if (sweep <= 1e-9) sweep += 2 * Math.PI;
+    // Test the cardinal extrema on the actual sweep, including R and full-circle arcs.
+    if (this.travel) {
+      const radius = Math.hypot(sx - cx, sy - cy);
+      if (radius < EPS || Math.abs(Math.hypot(t.x - cx, t.y - cy) - radius) > 0.005 + 0.001 * radius)
+        throw new ToolError("invalid_args", "Invalid arc endpoints");
+      const turn = 2 * Math.PI;
+      for (let k = 0; k < 4; k++) {
+        const angle = k * Math.PI / 2;
+        const distance = (((cw ? th0 - angle : angle - th0) % turn) + turn) % turn;
+        if (distance <= Math.abs(sweep) + EPS)
+          assertPointWithinTravel({ x: cx + radius * Math.cos(angle), y: cy + radius * Math.sin(angle) }, this.travel);
+      }
+    }
     const out = [...this.headFor(false), this.c(AA(this.st(cx), this.st(cy), (sweep * 180) / Math.PI))];
     this.pos.x = t.x;
     this.pos.y = t.y;

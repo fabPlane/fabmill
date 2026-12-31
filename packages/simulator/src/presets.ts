@@ -7,7 +7,7 @@
  * homing goes to `home`. Real Carvera machines use a negative frame; the driver/host hides that.
  */
 import { z } from "zod/v4";
-import type { Capabilities } from "@fab-mill/protocol";
+import { LPKF_MODELS, type Capabilities } from "@fab-mill/protocol";
 
 const V3 = z.object({ x: z.number(), y: z.number(), z: z.number() });
 const V2 = z.object({ x: z.number(), y: z.number() });
@@ -26,6 +26,7 @@ export type SimTool = z.infer<typeof SimToolSchema>;
 
 export const PresetSchema = z.object({
   id: z.string(),
+  lpkfModel: z.enum(["S62", "S63", "S64", "S103", "S104"]).optional(),
   name: z.string(),
   vendor: z.string(),
   travel: z.object({ x: z.number().positive(), y: z.number().positive(), z: z.number().positive() }),
@@ -149,24 +150,35 @@ export const PRESETS: Record<string, Preset> = {
     rxBufferBytes: 128,
     stepsPerMm: { x: 200, y: 200, z: 200 },
   }),
-  "lpkf-s63": PresetSchema.parse({
-    id: "lpkf-s63",
-    name: "LPKF ProtoMat S63 class (SMCU4) — provisional",
+  ...Object.fromEntries((["S62", "S63", "S64", "S103", "S104"] as const).map(model => {
+    const preset = lpkfPreset(model);
+    return [preset.id, preset];
+  })),
+};
+
+function lpkfPreset(model: NonNullable<Preset["lpkfModel"]>): Preset {
+  const m = LPKF_MODELS[model];
+  return PresetSchema.parse({
+    lpkfModel: model,
+    id: `lpkf-${model.toLowerCase()}`,
+    name: `LPKF ProtoMat ${model} (${m.controller}) — provisional`,
     vendor: "LPKF",
-    travel: { x: 229, y: 305, z: 35 },
+    travel: m.travel,
     home: { x: 0, y: 0, z: 0 },
     maxRate: { x: 9000, y: 9000, z: 1200 },
     accel: { x: 1000, y: 1000, z: 500 },
     homingRate: 2000,
     junctionDeviation: 0.01,
     estimated: ESTIMATED,
-    spindle: { minRpm: 10000, maxRpm: 60000, rampRpmPerS: 20000 },
-    atc: { enabled: true, slots: rack(15, 10, 12, 295), slotZ: -15, clearanceZ: -1, colletMs: 300 },
+    spindle: { minRpm: 10000, maxRpm: m.maxRpm, rampRpmPerS: 20000 },
+    atc: { enabled: true, slots: rack(m.toolSlots, 10, 10, 295), slotZ: -15, clearanceZ: -1, colletMs: 300 },
     toolSetter: { x: 220, y: 295, topZ: -20, radius: 3 },
-    bedZ: -30,
+    bedZ: 5 - m.travel.z,
     stock: { origin: { x: 30, y: 60 }, width: 160, height: 110, thickness: 1.6, copperUm: 35, warp: 0.08 },
     workOrigin: { x: 50, y: 80 },
-    tools: PCB_TOOLS,
+    tools: Array.from({ length: m.toolSlots }, (_, i) => ({
+      ...PCB_TOOLS[i % PCB_TOOLS.length]!, number: i + 1,
+    })),
     hasVacuum: true,
     hasAirBlast: false,
     hasLight: false,
@@ -175,8 +187,8 @@ export const PRESETS: Record<string, Preset> = {
     plannerBlocks: 32,
     rxBufferBytes: 256,
     stepsPerMm: { x: 1000, y: 1000, z: 1000 },
-  }),
-};
+  });
+}
 
 export function getPreset(id: string): Preset {
   const p = PRESETS[id];
@@ -203,7 +215,7 @@ export function presetCapabilities(p: Preset): Capabilities {
     hasSurfaceProbe: true,
     hasToolSetter: true,
     hasAutolevel: true,
-    hasCamera: false,
+    hasCamera: p.lpkfModel ? LPKF_MODELS[p.lpkfModel].camera === true : false,
     hasVacuum: p.hasVacuum,
     hasAirBlast: p.hasAirBlast,
     hasLight: p.hasLight,

@@ -69,7 +69,7 @@ export const ZP = (z: number, axis: AxisNumber = Axis.Z) => cmd("!ZP", z, axis);
 export const IS = (axis: number) => cmd("!IS", axis);
 /** Soft range [I]. */
 export const SR = (min: number, max: number, axis: AxisNumber) => cmd("!SR", min, max, axis);
-/** Resolution (nm/step per the emulator) [I]. */
+/** Resolution (nm/step) [I]. */
 export const RS = (r: number, axis: AxisNumber) => cmd("!RS", r, axis);
 
 // ---- I/O ----

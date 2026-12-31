@@ -19,6 +19,8 @@ export class FakeDriver extends BaseDriver implements MachineDriver {
   readonly id = "grbl";
   pos: Vec3 = { x: 0, y: 0, z: 0 };
   calls: string[] = [];
+  /** Test hook: cancelling a program reports a stop the machine did not confirm. */
+  stopUnconfirmed = false;
   lineDelayMs = 2;
 
   constructor(readonly transport: Transport) {
@@ -74,6 +76,9 @@ export class FakeDriver extends BaseDriver implements MachineDriver {
       try {
         await sleep(this.lineDelayMs, opts.signal);
       } catch {
+        if (this.stopUnconfirmed) {
+          return { ok: false, linesSent: i, linesTotal: lines.length, errors: ["stop not confirmed"], cancelled: false, stopUnconfirmed: true, durationMs: Date.now() - t0 };
+        }
         return { ok: false, linesSent: i, linesTotal: lines.length, errors: [], cancelled: true, durationMs: Date.now() - t0 };
       }
       if (lines[i] === "FAIL") {

@@ -274,6 +274,22 @@ describe("machine tools", () => {
     expect(events.at(-1)).toMatchObject({ type: "machine.job", jobId, phase: "cancelled" });
     expect(b.sessions.get(sid).activeJobId).toBeNull();
   });
+
+  test("job_cancel with an unconfirmed stop → failed, not cancelled", async () => {
+    const b = make();
+    const events: MachineEvent[] = [];
+    b.bus.subscribe((e) => events.push(e.event));
+    const sid = await connectSim(b);
+    created[0]!.lineDelayMs = 20;
+    created[0]!.stopUnconfirmed = true;
+    const run = await post(b, "machine_run_gcode", { sessionId: sid, lines: Array(200).fill("G1 X1 F100") });
+    const jobId = run.body.result.jobId as string;
+    await Bun.sleep(30);
+    await post(b, "job_cancel", { jobId });
+    for (let i = 0; i < 50 && b.jobs.get(jobId)!.phase === "running"; i++) await Bun.sleep(10);
+    expect(b.jobs.get(jobId)).toMatchObject({ phase: "failed", error: expect.stringContaining("stop not confirmed") });
+    expect(events.at(-1)).toMatchObject({ type: "machine.job", jobId, phase: "failed" });
+  });
 });
 
 describe("cam_pcb_job", () => {

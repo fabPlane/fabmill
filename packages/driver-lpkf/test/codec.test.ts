@@ -11,7 +11,7 @@ import {
   keepAlive,
   packCommands,
   provisionalSmcu4Dialect,
-  smcu2Placeholder,
+  lpkfSmcu2Driver,
   smcu4Error,
 } from "../src/index";
 
@@ -100,7 +100,7 @@ describe("commands, errors, dialect", () => {
     expect(cmds("$H")).toEqual(["!IS 0", "<sync>"]);
   });
 
-  test("SMCU2 placeholder throws unavailable", () => {
-    expect(() => smcu2Placeholder()).toThrow(/SMCU2 not implemented/);
+  test("SMCU2 remains provisional", () => {
+    expect(lpkfSmcu2Driver.provisional).toBe(true);
   });
 });

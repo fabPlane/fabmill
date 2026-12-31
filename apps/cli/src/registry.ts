@@ -2,8 +2,8 @@
 import { DriverRegistry } from "@fab-mill/core";
 import { carveraDriver } from "@fab-mill/driver-carvera";
 import { grblDriver } from "@fab-mill/driver-grbl";
-import { lpkfDriver } from "@fab-mill/driver-lpkf";
+import { lpkfDriver, lpkfSmcu2Driver } from "@fab-mill/driver-lpkf";
 
 export function createCliRegistry(): DriverRegistry {
-  return new DriverRegistry().register(grblDriver).register(carveraDriver).register(lpkfDriver);
+  return new DriverRegistry().register(grblDriver).register(carveraDriver).register(lpkfDriver).register(lpkfSmcu2Driver);
 }
