@@ -1,0 +1,102 @@
+namespace fabcore
+
+@derive(Copy) pub struct Range { known: bool = false, lo: f64 = 0.0, hi: f64 = 0.0 }
+pub struct Analysis { machine: [Range; 3], work: [Range; 3], unknown: Vec<u8>, moves: u64 }
+priv const AXES: [u8; 3] = b"XYZ"
+priv fn value(p: Parsed, key: u8) -> Option<f64> {
+    for w in p.words { if w.letter == key { return .Some(w.value) } }
+    .None
+}
+priv fn has(p: Parsed, key: u8, v: f64) -> bool {
+    for w in p.words { if w.letter == key && w.value == v { return true } }
+    false
+}
+priv fn grow(mut b: Range, v: f64) {
+    if !b.known { b.known = true; b.lo = v; b.hi = v }
+    else { if v < b.lo { b.lo = v }; if v > b.hi { b.hi = v } }
+}
+priv fn add_unknown(mut u: Vec<u8>, a: u8) {
+    for k in u { if k == a { return } }
+    u.push(a)
+}
+priv fn hypot(i: f64, j: f64) -> f64 {
+    let ai = i.abs(); let aj = j.abs(); let m = if ai > aj { ai } else { aj }
+    if m == 0.0 { return 0.0 }
+    let ri = ai / m; let rj = aj / m
+    (ri * ri + rj * rj).sqrt() * m
+}
+
+// Offline port of the static envelope analysis only. Not a safety gate.
+pub fn analyze(lines: [str], initial: [Option<f64>;3], offset0: [f64;3]) -> Analysis fails { std.Malformed } {
+    let pos = initial
+    let offset: [Option<f64>;3] = [.Some(offset0[0]), .Some(offset0[1]), .Some(offset0[2])]
+    let machine = [Range {}; 3]; let work = [Range {}; 3]
+    let unknown: Vec<u8> = []
+    let absolute = true; let scale = 1.0f64; let motion = 0.0f64; let moves = 0u64
+    for raw in lines {
+        let p = parse_line(raw)?
+        if p.system is .Some(sys) {
+            if sys.starts_with("$$H") || sys.starts_with("$$h") { pos = [.None;3] }
+            continue
+        }
+        for w in p.words {
+            if w.letter != 'G' { continue }
+            let g = w.value
+            if g == 20.0 { scale = 25.4 }
+            else if g == 21.0 { scale = 1.0 }
+            else if g == 90.0 { absolute = true }
+            else if g == 91.0 { absolute = false }
+            else if g == 0.0 || g == 1.0 || g == 2.0 || g == 3.0 { motion = g }
+        }
+        if has(p, 'G', 10.0) {
+            let l = value(p, 'L') ?? -1.0
+            for a in 0u64..3 {
+                if value(p, AXES[a]) is .Some(v) {
+                    if l == 2.0 { offset[a] = .Some(v * scale) }
+                    else { offset[a] = .None; add_unknown(mut unknown, AXES[a]) }
+                }
+            }
+            continue
+        }
+        let sync = has(p,'M',6.0)
+        for w in p.words {
+            if w.letter == 'G' && ((w.value >= 38.0 && w.value < 39.0) || w.value == 28.0 || w.value == 30.0 || w.value == 32.0) { sync = true }
+        }
+        if sync { pos = [.None;3]; continue }
+        if has(p,'G',92.0) {
+            for a in 0u64..3 { if value(p,AXES[a]) is .Some(_) { add_unknown(mut unknown,AXES[a]) } }
+            continue
+        }
+        let g53 = has(p,'G',53.0)
+        let target = pos; let moved = false
+        for a in 0u64..3 {
+            if value(p,AXES[a]) is .Some(v) {
+                moved = true; let mm = v * scale
+                if g53 { target[a] = .Some(mm) }
+                else if absolute {
+                    if offset[a] is .Some(off) { target[a] = .Some(mm + off) }
+                    else { target[a] = .None; add_unknown(mut unknown,AXES[a]) }
+                    grow(mut work[a],mm)
+                } else {
+                    if pos[a] is .Some(q) { target[a] = .Some(q + mm) }
+                    else { target[a] = .None }
+                }
+            }
+        }
+        if !moved { continue }
+        moves += 1
+        if (motion == 2.0 || motion == 3.0) && !g53 {
+            let i = (value(p,'I') ?? 0.0) * scale; let j = (value(p,'J') ?? 0.0) * scale
+            if pos[0] is .Some(sx) && pos[1] is .Some(sy) && target[0] is .Some(_) && target[1] is .Some(_) {
+                let cx = sx + i; let cy = sy + j; let r = hypot(i,j)
+                grow(mut machine[0], cx-r); grow(mut machine[0], cx+r)
+                grow(mut machine[1], cy-r); grow(mut machine[1], cy+r)
+            }
+        }
+        for a in 0u64..3 {
+            if target[a] is .Some(t) { grow(mut machine[a], t) }
+            pos[a] = target[a]
+        }
+    }
+    Analysis { machine: machine, work: work, unknown: move unknown, moves: moves }
+}

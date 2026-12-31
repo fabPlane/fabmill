@@ -1,0 +1,57 @@
+namespace fabcore
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let path = std.sys.Env.var("FAB_INPUT") ?? "input.gcode"
+    let mode = std.sys.Env.var("FAB_MODE") ?? "parse"
+    let reps = std.num.parse_u64(std.sys.Env.var("FAB_REPS") ?? "1") ?? 1u64
+    try {
+        let input = std.sys.Fs.read_text(path)?
+        for byte in std.bytes.of_str(input) { if byte > 127 { return 3 } }
+        let lines = std.text.lines(input)
+        if mode == "analyze" {
+            let total = 0u64
+            let last = analyze(lines, [.None;3], [0.0f64;3])?
+            for _ in 0..reps {
+                last = analyze(lines, [.None;3], [0.0f64;3])?; total += last.moves
+            }
+            let result = "moves=$total\n"
+            for a in 0u64..3 {
+                if last.machine[a].known { result.push("machine $a ${last.machine[a].lo} ${last.machine[a].hi}\n") }
+                if last.work[a].known { result.push("work $a ${last.work[a].lo} ${last.work[a].hi}\n") }
+            }
+            for x in last.unknown { result.push("unknown $x\n") }
+            std.sys.Stdio.write_out(result)?
+            return 0
+        }
+        let n = 0u64; let w = 0u64; let c = 0u64; let s = 0u64; let sum = 0.0f64; let cs16 = 0u64; let cs32 = 0u64
+        let t16 = table16(); let t32 = table32()
+        for _ in 0..reps {
+            for line in lines {
+                n += 1
+                if mode != "crc" && mode != "crc-bytes" {
+                    let p = parse_line(line)?
+                    w += p.words.len(); c += p.comments.len()
+                    if p.system is .Some(_) { s += 1 }
+                    for word in p.words { sum += word.value }
+                    if mode == "verify" {
+                        let out = "L ${p.words.len()} ${p.comments.len()}\n"
+                        for word in p.words { out.push("W ${word.letter} ${word.text.len} ${word.text} ${word.value.to_bits()}\n") }
+                        for comment in p.comments { out.push("C ${comment.len} ${comment}\n") }
+                        if p.system is .Some(sys) { out.push("S ${sys.len} ${sys}\n") }
+                        std.sys.Stdio.write_out(out)?
+                    }
+                }
+                if mode != "parse" {
+                    let x = crc16(line, t16); let y = crc32(line, t32)
+                    cs16 += x.to_u64(); cs32 += y.to_u64()
+                    if mode == "verify" { std.sys.Stdio.write_out("R $x $y\n")? }
+                }
+            }
+        }
+        std.sys.Stdio.write_out("n=$n w=$w c=$c s=$s sum=$sum crc16=$cs16 crc32=$cs32\n")?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1,
+        std.Malformed { .. } => 2,
+    }
+}

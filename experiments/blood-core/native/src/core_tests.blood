@@ -1,0 +1,37 @@
+namespace fabcore
+
+test "standard XMODEM and ISO-HDLC checks" {
+    assert crc16("123456789", table16()) == 0x31c3u16
+    assert crc32("123456789", table32()) == 0xcbf43926u32
+    assert crc16("", table16()) == 0u16
+    assert crc32("", table32()) == 0u32
+}
+
+test "tokenization preserves comments and original numeric spelling" {
+    let p = parse_line("G1x+.5 Y-0.0 ( hello ) ; world")?
+    assert p.words.len() == 3
+    assert p.words[0].letter == 'G' && p.words[0].value == 1.0
+    assert p.words[1].letter == 'X' && p.words[1].text == "+.5" && p.words[1].value == 0.5
+    assert p.words[2].letter == 'Y' && p.words[2].text == "-0.0" && p.words[2].value.to_bits() == 0x8000000000000000u64
+    assert p.comments.len() == 2 && p.comments[0] == "hello" && p.comments[1] == "world"
+    assert p.system is .None
+    let s = parse_line(" $$H ; home ")?
+    assert s.words.len() == 0 && s.system is .Some(v) && v == "$$H"
+}
+
+test "mode and unknown offset envelope" {
+    let a = analyze(["G21 G90", "G0 X10 Y20", "G91 G1 X2 Y-1", "G90 G10 L20 P1 Z0", "G1 Z5", "G53 G0 Z3"], [.None;3], [0.0f64;3])?
+    assert a.moves == 4
+    assert a.machine[0].known && a.machine[0].lo == 10.0 && a.machine[0].hi == 12.0
+    assert a.machine[1].known && a.machine[1].lo == 19.0 && a.machine[1].hi == 20.0
+    assert a.machine[2].known && a.machine[2].lo == 3.0 && a.machine[2].hi == 3.0
+    assert a.work[2].known && a.work[2].lo == 5.0 && a.unknown.len() == 1 && a.unknown[0] == 'Z'
+}
+
+test "initial offsets and circular envelope" {
+    let a = analyze(["G91 G1 X2 Y1", "G90 G3 X4 Y4 I1 J0"], [.Some(1.0),.Some(2.0),.None], [10.0,20.0,0.0])?
+    assert a.moves == 2
+    assert a.machine[0].lo == 3.0 && a.machine[0].hi == 14.0
+    assert a.machine[1].lo == 2.0 && a.machine[1].hi == 24.0
+    assert a.work[0].lo == 4.0 && a.work[1].lo == 4.0
+}
