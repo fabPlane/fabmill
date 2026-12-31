@@ -70,6 +70,12 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   private readonly errorLog: number[] = [];
   /** Unrecognised machine event payload, if one arrived. */
   private machineEvent: string | null = null;
+  /** Bumped by every stop; a running job ends when it changes. */
+  private stopCount = 0;
+  private stopping: Promise<void> | null = null;
+  /** Machine actions and jobs in progress. */
+  private activeOps = 0;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     readonly transport: Transport,
@@ -125,7 +131,7 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
       if (frame.flags === 0x80 && /^E-?\d+;$/.test(frame.payload)) {
         this.machineEvent = frame.payload;
         this.emit({ type: "alarm", code: frame.payload.slice(0, -1), message: "LPKF event " + frame.payload });
-        void this.exec(this.dialect.abort()).catch(() => undefined);
+        if (this.connected) void this.stopMachine(this.eventError(frame.payload)).catch(() => undefined);
       }
     });
   }
@@ -176,7 +182,12 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
 
   async disconnect(): Promise<void> {
     this.stopTimers();
-    if (this.connected && this.transport.isOpen) await this.link.closeSession().catch(() => undefined);
+    if (this.connected && this.transport.isOpen) {
+      const reason = new ToolError("unavailable", "LPKF: disconnected");
+      if (this.stopping || this.activeOps > 0) await this.stopMachine(reason).catch(() => undefined);
+      else this.link.interrupt(reason); // never wait for a pending status poll
+      await this.link.closeSession().catch(() => undefined);
+    }
     this.teardown();
     if (this.transport.isOpen) await this.transport.close();
   }
@@ -226,6 +237,14 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
       }, this.opts.keepAliveMs);
       unref(this.keepAliveTimer);
     }
+    if (this.dialect.mode === "numbered" && this.opts.heartbeatTimeoutMs > 0) {
+      // A pending command can block a job for as long as its move takes, so check on a timer too.
+      this.heartbeatTimer = setInterval(() => {
+        if (this.activeOps > 0 && !this.stopping && this.heartbeatLost())
+          void this.stopMachine(new ToolError("unavailable", "LPKF: heartbeat lost")).catch(() => undefined);
+      }, Math.max(10, Math.min(1000, this.opts.heartbeatTimeoutMs / 4)));
+      unref(this.heartbeatTimer);
+    }
     if (this.opts.pollIntervalMs > 0) {
       this.pollTimer = setInterval(() => {
         if (!this.connected || this.polling) return;
@@ -242,8 +261,10 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   stopTimers(): void {
     if (this.keepAliveTimer) clearInterval(this.keepAliveTimer);
     if (this.pollTimer) clearInterval(this.pollTimer);
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.keepAliveTimer = null;
     this.pollTimer = null;
+    this.heartbeatTimer = null;
   }
 
   private assertConnected(): void {
@@ -255,10 +276,15 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   // ---------------------------------------------------------------------------------------
 
   /** Only legacy SMCU4 supports batching commands into one payload. */
+  private payloads(commands: string[]): string[] {
+    return this.dialect.mode ? commands.map((c) => joinPayload([c])) : packCommands(commands, SMCU4_MAX_PAYLOAD);
+  }
+
   private async send(commands: string[]): Promise<Smcu4Reply[]> {
     const tokens: Smcu4Reply[] = [];
-    const payloads = this.dialect.mode ? commands.map((c) => joinPayload([c])) : packCommands(commands, SMCU4_MAX_PAYLOAD);
-    for (const payload of payloads) {
+    const stops = this.stopCount;
+    for (const payload of this.payloads(commands)) {
+      if (this.stopCount !== stops) throw new ToolError("cancelled", "LPKF: stopped");
       const r = await this.link.request(payload);
       for (const t of r.tokens) {
         if (t.kind === "error") this.recordError(t.code);
@@ -277,16 +303,52 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
     return tokens;
   }
 
+  private eventError(event: string): ToolError {
+    return new ToolError("precondition", `LPKF: stopped on machine event ${event} Reconnect to clear it.`);
+  }
+
+  private heartbeatLost(): boolean {
+    const last = this.link.lastHeartbeatAt;
+    return this.dialect.mode === "numbered" && this.opts.heartbeatTimeoutMs > 0 && last !== null &&
+      Date.now() - last > this.opts.heartbeatTimeoutMs;
+  }
 
   private assertNoMachineFault(): void {
-    if (this.machineEvent) {
-      const event = this.machineEvent;
-      throw new ToolError("precondition", "LPKF: stopped on machine event " + event);
-    }
-    const last = this.link.lastHeartbeatAt;
-    if (this.dialect.mode === "numbered" && this.opts.heartbeatTimeoutMs > 0 && last !== null &&
-        Date.now() - last > this.opts.heartbeatTimeoutMs) {
-      throw new ToolError("unavailable", "LPKF: heartbeat lost");
+    if (this.machineEvent) throw this.eventError(this.machineEvent);
+    if (this.heartbeatLost()) throw new ToolError("unavailable", "LPKF: heartbeat lost");
+  }
+
+  /**
+   * Stop motion, clear the controller's buffer and turn the spindle off, ahead of everything
+   * else. The pending request and all queued ones fail with `reason`, so no motion command can
+   * follow the stop. Concurrent calls share one stop sequence.
+   */
+  private stopMachine(reason: ToolError): Promise<void> {
+    this.stopping ??= this.sendStop(reason).finally(() => (this.stopping = null));
+    return this.stopping;
+  }
+
+  private async sendStop(reason: ToolError): Promise<void> {
+    this.stopCount++;
+    const commands = [...this.dialect.abort(), ...this.dialect.spindle(0)];
+    const replies = await this.link.preempt(this.payloads(commands), reason);
+    this.spindleRpm = 0;
+    const errors = replies.flatMap((r) => r.tokens).filter((t) => t.kind === "error");
+    for (const e of errors) this.recordError(e.code);
+    if (errors[0]) throw smcu4Error(errors[0].code, "stop");
+  }
+
+  /** Track an action that may move the machine, so disconnect() knows to stop it. */
+  private async operation<T>(fn: () => Promise<T>, reportsStop = false): Promise<T> {
+    const stops = this.stopCount;
+    this.activeOps++;
+    try {
+      const result = await fn();
+      // An action cut short by a stop must not look finished.
+      if (this.stopCount !== stops && !reportsStop) throw new ToolError("cancelled", "LPKF: stopped");
+      return result;
+    } finally {
+      this.activeOps--;
     }
   }
 
@@ -365,7 +427,7 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
     this.assertConnected();
     if (this.dialect.mode && /[\r\n]/.test(line)) throw new ToolError("invalid_args", "Expected a single command line");
     const cmds = line.split(";").map((c) => c.trim()).filter(Boolean);
-    const tokens = await this.exec(cmds);
+    const tokens = await this.operation(() => this.exec(cmds));
     return tokens.map((t) => {
       switch (t.kind) {
         case "status":
@@ -384,8 +446,10 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
 
   async home(): Promise<void> {
     this.assertConnected();
-    await this.exec(this.dialect.home());
-    await this.waitForIdle();
+    await this.operation(async () => {
+      await this.exec(this.dialect.home());
+      await this.waitForIdle();
+    });
   }
 
   async unlock(): Promise<void> {
@@ -404,8 +468,10 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
     assertPointWithinTravel(target, this.capabilities().travel);
     const tr = this.translator(mpos);
     const steps = [...tr.prelude(), ...tr.translate(`G53 G1 X${target.x} Y${target.y} Z${target.z} F${req.feed}`)];
-    await this.exec(cmdsOf(steps));
-    await this.waitForIdle();
+    await this.operation(async () => {
+      await this.exec(cmdsOf(steps));
+      await this.waitForIdle();
+    });
   }
 
   async setWorkOrigin(axes: Partial<Vec3>): Promise<void> {
@@ -420,8 +486,10 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   async toolChange(tool: number): Promise<void> {
     this.assertConnected();
     if (!Number.isInteger(tool)) throw new ToolError("invalid_args", "tool must be an integer");
-    await this.exec(this.dialect.toolChange(tool));
-    await this.waitForIdle();
+    await this.operation(async () => {
+      await this.exec(this.dialect.toolChange(tool));
+      await this.waitForIdle();
+    });
     this.currentTool = tool;
   }
 
@@ -447,8 +515,7 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   }
 
   async abort(): Promise<void> {
-    await this.exec(this.dialect.abort());
-    this.spindleRpm = 0;
+    await this.stopMachine(new ToolError("cancelled", "LPKF: stopped"));
   }
 
   // ---------------------------------------------------------------------------------------
@@ -467,7 +534,11 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
     });
   }
 
-  async runProgram(lines: string[], opts: RunOptions = {}): Promise<JobResult> {
+  runProgram(lines: string[], opts: RunOptions = {}): Promise<JobResult> {
+    return this.operation(() => this.streamProgram(lines, opts), true);
+  }
+
+  private async streamProgram(lines: string[], opts: RunOptions): Promise<JobResult> {
     this.assertConnected();
     const started = Date.now();
     // Pre-flight 1: every line must translate (unsupported codes fail before anything is sent).
@@ -483,6 +554,9 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
     const errBase = this.errorLog.length;
     let sent = 0;
     let cancelled = false;
+    const stopsBefore = this.stopCount;
+    const onAbort = () => void this.stopMachine(new ToolError("cancelled", "job aborted")).catch(() => undefined);
+    signal?.addEventListener("abort", onAbort, { once: true });
     const progress = () => {
       const fraction = total === 0 ? 1 : sent / total;
       opts.onProgress?.({ fraction, linesSent: sent, linesTotal: total });
@@ -492,6 +566,8 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
       this.assertNoMachineFault();
       const fresh = this.errorLog.slice(errBase);
       if (fresh.length) throw smcu4Error(fresh[0]!, "during job");
+      throwIfAborted(signal);
+      if (this.stopCount !== stopsBefore) throw new ToolError("cancelled", "LPKF: stopped");
     };
 
     let lastTranslator: GcodeTranslator | null = null;
@@ -503,6 +579,7 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
       let batchLen = joinPayload(batch).length;
       let linesInBatch = 0;
       const flush = async () => {
+        checkErrors();
         if (batch.length) await this.send(batch);
         batch = [];
         batchLen = 0;
@@ -540,10 +617,19 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
       if (err instanceof ToolError && err.code === "cancelled") cancelled = true;
       else errors.push(err instanceof Error ? err.message : String(err));
     } finally {
+      signal?.removeEventListener("abort", onAbort);
       // G10 inside the program updates the host-side origin (even if the job stopped early).
       if (lastTranslator) Object.assign(this.origin, lastTranslator.origin);
     }
-    if (cancelled) await this.exec(this.dialect.abort()).catch(() => undefined);
+    // Report only once the stop has gone out. A fault that sent no stop itself (heartbeat found
+    // lost between commands, no reply) still needs one; E<n> rejections are left as they were.
+    if (this.stopCount !== stopsBefore) {
+      await this.stopping?.catch(() => undefined);
+      this.spindleRpm = 0;
+    } else if (cancelled || (errors.length > 0 && this.errorLog.length === errBase && this.transport.isOpen)) {
+      await this.stopMachine(new ToolError("cancelled", "LPKF: stopped")).catch(() => undefined);
+      this.spindleRpm = 0;
+    }
     return { ok: errors.length === 0 && !cancelled, linesSent: sent, linesTotal: total, errors, cancelled, durationMs: Date.now() - started };
   }
 }

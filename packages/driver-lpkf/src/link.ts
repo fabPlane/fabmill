@@ -19,6 +19,7 @@ interface InFlight {
   resolve: (r: LinkReply) => void;
   reject: (e: Error) => void;
   timer: ReturnType<typeof setTimeout>;
+  completionTimeoutMs: number;
 }
 
 export class Smcu4Link {
@@ -26,6 +27,13 @@ export class Smcu4Link {
   private commandId = 0;
   private line = "";
   private asciiDesynced = false;
+  /** ASCII replies still owed to an interrupted command; dropped on arrival. */
+  private asciiStale = 0;
+  /** Numbered commands we stopped waiting for; their late results are still acknowledged. */
+  private readonly abandoned = new Set<string>();
+  /** Bumped by stop(): work queued under an older generation is rejected, never sent. */
+  private generation = 0;
+  private interruption: Error | null = null;
   private decoder = new TelegramStreamDecoder();
   private txSlot = 0;
   private rxSlot = 0;
@@ -44,6 +52,8 @@ export class Smcu4Link {
 
   start(): void {
     this.asciiDesynced = false;
+    this.asciiStale = 0;
+    this.abandoned.clear();
     if (this.off.length) return;
     this.off.push(this.transport.onData((c) => this.onData(c)));
     this.off.push(this.transport.onClose(() => this.fail(new ToolError("unavailable", "LPKF: transport closed"))));
@@ -83,24 +93,79 @@ export class Smcu4Link {
 
   request(payload: string): Promise<LinkReply> {
     return this.exclusive(() => {
-      if (this.dialect.mode === "ascii") return this.sendRaw(payload + "\r", 0, payload);
-      if (this.dialect.mode === "numbered") {
-        if (!/^[^;\s]+;$/.test(payload)) throw new ToolError("invalid_args", "Expected one compact SMCU4 command");
-        this.commandId = (this.commandId + 1) & 255;
-        payload = this.commandId.toString(16).toUpperCase().padStart(2, "0") + payload;
-      }
-      const f1 = this.txSlot;
-      this.txSlot = (this.txSlot + 1) % SMCU4_SLOTS;
-      const text = encodeTelegram({ f1, f2: this.rxSlot, flags: 0, payload });
-      return this.sendRaw(text, f1, payload);
+      const f = this.frame(payload);
+      return this.sendRaw(f.text, f.f1, f.payload);
     });
+  }
+
+  /**
+   * Reject the pending request and everything queued behind it with `reason`, without waiting
+   * for the controller. A numbered command may complete only when its move ends, so waiting
+   * would hold back a stop for as long as the move takes.
+   */
+  interrupt(reason: Error): void {
+    this.generation++;
+    this.interruption = reason;
+    const cur = this.inFlight;
+    if (!cur) return;
+    if (this.dialect.mode === "ascii") this.asciiStale++;
+    else if (this.dialect.mode === "numbered" && !cur.flags) this.abandoned.add(cur.payload.slice(0, 2));
+    this.settle(reason);
+  }
+
+  /**
+   * interrupt(), then send `payloads` ahead of any later request. Every payload is written even
+   * if an earlier one fails or goes unanswered; once one has, the rest do not wait for replies.
+   * Rejects with the first failure.
+   */
+  preempt(payloads: string[], reason: Error): Promise<LinkReply[]> {
+    this.interrupt(reason);
+    return this.exclusive(async () => {
+      const replies: LinkReply[] = [];
+      let failure: unknown = null;
+      for (const p of payloads) {
+        const f = this.frame(p);
+        if (failure || this.asciiDesynced) {
+          failure ??= new ToolError("unavailable", "LPKF: stop sent on a link that lost sync");
+          await this.transport.write(f.text).catch(() => undefined);
+          continue;
+        }
+        try {
+          replies.push(await this.sendRaw(f.text, f.f1, f.payload, 0, this.timeoutMs));
+        } catch (e) {
+          failure = e;
+        }
+      }
+      if (failure) throw failure;
+      return replies;
+    });
+  }
+
+  private frame(payload: string): { text: string; f1: number; payload: string } {
+    if (this.dialect.mode === "ascii") return { text: payload + "\r", f1: 0, payload };
+    if (this.dialect.mode === "numbered") {
+      if (!/^[^;\s]+;$/.test(payload)) throw new ToolError("invalid_args", "Expected one compact SMCU4 command");
+      this.commandId = (this.commandId + 1) & 255;
+      const id = this.commandId.toString(16).toUpperCase().padStart(2, "0");
+      this.abandoned.delete(id); // the ID is being reused
+      payload = id + payload;
+    }
+    const f1 = this.txSlot;
+    this.txSlot = (this.txSlot + 1) % SMCU4_SLOTS;
+    return { text: encodeTelegram({ f1, f2: this.rxSlot, flags: 0, payload }), f1, payload };
   }
 
   /**
    * Low level: write an already-encoded telegram (possibly deliberately corrupted, for tests)
    * and wait for the reply to slot f1.
    */
-  sendRaw(text: string, f1: number, payload = "", flags = 0): Promise<LinkReply> {
+  sendRaw(
+    text: string,
+    f1: number,
+    payload = "",
+    flags = 0,
+    completionTimeoutMs = this.completionTimeoutMs,
+  ): Promise<LinkReply> {
     return new Promise<LinkReply>((resolve, reject) => {
       if (!this.transport.isOpen) return reject(new ToolError("unavailable", "LPKF: transport is closed"));
       if (this.dialect.mode === "ascii" && this.asciiDesynced)
@@ -111,14 +176,18 @@ export class Smcu4Link {
         if (this.dialect.mode === "ascii") this.asciiDesynced = true;
         this.settle(readTimeoutError(`no ack for "${payload.slice(0, 60)}"`));
       }, this.timeoutMs);
-      this.inFlight = { f1, payload, flags, ackSeen: false, resolve, reject, timer };
+      this.inFlight = { f1, payload, flags, ackSeen: false, resolve, reject, timer, completionTimeoutMs };
       this.stats.sent++;
       this.transport.write(text).catch((e: unknown) => this.settle(e instanceof Error ? e : new Error(String(e))));
     });
   }
 
   private exclusive<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.chain.then(fn, fn);
+    const generation = this.generation;
+    const run = this.chain.then(() => {
+      if (generation !== this.generation) throw this.interruption!;
+      return fn();
+    });
     this.chain = run.catch(() => undefined);
     return run;
   }
@@ -127,7 +196,8 @@ export class Smcu4Link {
     if (this.dialect.mode === "ascii") {
       for (const byte of chunk) {
         if (byte === 13 || byte === 10 || byte === 59) {
-          if (this.line && this.inFlight && !this.asciiDesynced) {
+          if (this.line && this.asciiStale > 0) this.asciiStale--;
+          else if (this.line && this.inFlight && !this.asciiDesynced) {
             this.stats.acks++;
             this.complete({ f1: 0, f2: 0, flags: 0, payload: this.line }, this.line);
           }
@@ -164,7 +234,7 @@ export class Smcu4Link {
               if (this.inFlight !== cur) return;
               this.stats.timeouts++;
               this.settle(readTimeoutError("no completion"));
-            }, this.completionTimeoutMs);
+            }, cur.completionTimeoutMs);
             continue;
           }
           if (match.kind === "completion") {
@@ -176,6 +246,12 @@ export class Smcu4Link {
             });
             continue;
           }
+        }
+        if (t.flags === 0 && this.abandoned.delete(t.payload.slice(0, 2))) {
+          void this.transport
+            .write(encodeTelegram({ f1: this.txSlot, f2: t.f1, flags: 2, payload: "" }))
+            .catch(() => undefined);
+          continue;
         }
         for (const l of this.unsolicited) l(t);
         continue;
