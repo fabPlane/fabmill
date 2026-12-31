@@ -117,10 +117,6 @@ describe("web app API", () => {
       expect(session.model).toBe("LPKF ProtoMat " + model);
       await call("machine_disconnect", { sessionId: session.sessionId });
     }
-    // LPKF is simulator-only, whatever the opt-in says.
-    await expect(call("machine_connect", {
-      driver: "lpkf", model: "S103", allowHardware: true, transport: { kind: "tcp", host: "127.0.0.1", port: 1 },
-    })).rejects.toThrow(/simulator-only/);
     // Real hardware stays gated.
     await expect(call("machine_connect", { driver: "grbl", transport: { kind: "tcp", host: "127.0.0.1", port: 1 } })).rejects.toThrow();
   });

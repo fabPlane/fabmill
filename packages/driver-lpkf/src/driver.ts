@@ -48,15 +48,6 @@ export interface LpkfDriverOptions {
   heartbeatTimeoutMs?: number;
 }
 
-/**
- * LPKF support is simulator-only until it is qualified on a real controller (STATUS.md lists the
- * open checks). `allowHardware` does not lift this. Remove this gate to enable hardware.
- */
-export function assertLpkfSimulatorOnly(transport: Transport): void {
-  if (transport.hardware)
-    throw new ToolError("unavailable", "LPKF support is simulator-only: it has not been qualified on a real machine");
-}
-
 /** Commands still allowed after a fault: queries, stop, clear and spindle-off. Everything else could
  * move the machine or start the spindle. */
 const SAFE_AFTER_FAULT = /^(OS|OI|!ON\d*|!RD[\d,]*|!RV\d*|!KA\d+|!ST|!CB|!RM0|!EM0)$/;
@@ -162,7 +153,6 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   // ---------------------------------------------------------------------------------------
 
   async connect(opts: { signal?: AbortSignal } = {}): Promise<MachineInfo> {
-    assertLpkfSimulatorOnly(this.transport);
     if (!this.transport.isOpen) await this.transport.open();
     this.link.start();
     this.fault = null; // an event during the handshake below latches again
