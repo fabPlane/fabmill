@@ -1,0 +1,473 @@
+namespace studio
+
+// Native view of the existing fabmill web /api/run and simulator bridge. Never accepts
+// a hardware address or attaches to a pre-existing session; creates simulator-only sessions.
+const BASE: str = "http://127.0.0.1:4378"
+const CANVAS_W: f32 = 750.0
+const CANVAS_H: f32 = 465.0
+const CHUNK: u64 = 200
+const SAMPLES: [str; 2] = ["a13-2l", "sample-board"]
+const PRESETS: [str; 3] = ["fabmill-v1", "carvera-c1", "lpkf-s63"]
+
+@derive(std.Json)
+struct Board { width: f32 = 60.0, height: f32 = 32.3, outline: Vec<Vec<f32>> = [] }
+@derive(std.Json)
+struct Tool { number: u64, name: str, diameter: f32, purpose: str, change: str }
+@derive(std.Json)
+struct FileInfo { name: str, role: str, used: bool }
+@derive(Copy, std.Json)
+struct XY { x: f32 = 0.0, y: f32 = 0.0 }
+@derive(Copy, std.Json)
+struct XYZ { x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0 }
+@derive(std.Json)
+struct Drill { x: f32, y: f32, d: f32, t: Option<f32> }
+@derive(std.Json)
+struct Probe { x: f32, y: f32, z: f32 }
+@derive(std.Json)
+struct TabMark { x: f32, y: f32, width: f32 }
+@derive(std.Json)
+struct Finding { gap: f32, at: XY, severity: str }
+@derive(std.Json)
+struct Dfm { violations: u64, marginal: u64, findings: Vec<Finding> }
+@derive(std.Json)
+struct Timeline { @std.Json(rename: "totalS") total_s: f32 = 0.0 }
+@derive(std.Json)
+struct TraceRef { segments: u64 = 0, stride: u64 = 11, url: str = "" }
+@derive(std.Json)
+struct GcodeRef { lines: u64 = 0, url: str = "", filename: str = "" }
+@derive(std.Json)
+struct Sim { ok: bool = false, errors: Vec<str> = [], alarms: Vec<str> = [] }
+@derive(std.Json)
+struct Cam { @std.Json(rename: "isolationPaths") isolation_paths: u64 = 0, @std.Json(rename: "drillHits") drill_hits: u64 = 0 }
+@derive(std.Json)
+struct Summary { simulation: Sim = Sim {}, cam: Cam = Cam {} }
+@derive(std.Json)
+struct RunView {
+    id: str = "", name: str = "", board: Board = Board {},
+    copper: Vec<Vec<Vec<f32>>> = [], tools: Vec<Tool> = [], files: Vec<FileInfo> = [],
+    drills: Vec<Drill> = [], probes: Vec<Probe> = [], tabs: Vec<TabMark> = [],
+    dfm: Option<Dfm> = .None, timeline: Timeline = Timeline {},
+    trace: TraceRef = TraceRef {}, gcode: GcodeRef = GcodeRef {},
+    summary: Summary = Summary {}, @std.Json(rename: "workOffset") work_offset: XYZ = XYZ {}
+}
+@derive(std.Json)
+struct RunReply { ok: bool, run: RunView }
+@derive(std.Json)
+struct Basic { ok: bool }
+@derive(std.Json)
+struct Reply<T: std.Json> { ok: bool, result: T }
+@derive(std.Json)
+struct ConnectInfo { @std.Json(rename: "sessionId") session_id: str, transport: str }
+@derive(std.Json)
+struct JobInfo { @std.Json(rename: "jobId") job_id: str, lines: u64 }
+@derive(std.Json)
+struct JobStatus { phase: str, progress: Option<f32> }
+@derive(std.Json)
+struct Status { state: str = "offline", mpos: XYZ = XYZ {}, wpos: XYZ = XYZ {}, @std.Json(rename: "spindleRpm") spindle: f32 = 0.0, feed: f32 = 0.0, tool: Option<u64> = .None }
+@derive(std.Json)
+struct Transport { kind: str = "simulator", preset: str }
+@derive(std.Json)
+struct Connect { driver: str = "grbl", transport: Transport, @std.Json(rename: "allowHardware") allow_hardware: bool = false }
+@derive(std.Json)
+struct SessionRequest { @std.Json(rename: "sessionId") session_id: str }
+@derive(std.Json)
+struct JogRequest { @std.Json(rename: "sessionId") session_id: str, x: f32 = 0.0, y: f32 = 0.0, z: f32 = 0.0, feed: f32 = 300.0 }
+@derive(std.Json)
+struct JobRequest { @std.Json(rename: "sessionId") session_id: str, gcode: str, label: str }
+@derive(std.Json)
+struct JobPoll { @std.Json(rename: "jobId") job_id: str }
+@derive(std.Json)
+struct Isolation { @std.Json(rename: "toolDiameter") tool_diameter: f32, depth: f32, passes: u64 }
+@derive(std.Json)
+struct Options { isolation: Isolation }
+@derive(std.Json)
+struct RunRequest { sample: str, dir: str, preset: str, options: Options }
+
+@derive(Copy)
+struct Segment { ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32, t0: f32, t1: f32, tool: i64, flags: u64, line: u64 }
+@derive(Copy)
+struct Edge { a: XY, b: XY }
+struct State {
+    run: RunView = RunView {}, traces: Vec<Segment> = [], edges: Vec<Edge> = [], code: str = "",
+    sample: u64 = 0, dir: str = "", preset: u64 = 0, time: f32 = 0.0, speed: f32 = 60.0,
+    playing: bool = false, tab: u64 = 3, layers: [bool; 7] = [true,true,true,true,true,true,false],
+    tool_dia: f32 = 0.2, depth: f32 = 0.05, passes: u64 = 2,
+    session: str = "", job: str = "", job_lines: u64 = 0, job_phase: str = "No job running", job_progress: f32 = 0.0,
+    status: Status = Status {}, notice: str = "Starting local client", poll_active: bool = false,
+    loaded: bool = false, zoom: f32 = 1.0, error: bool = false,
+}
+@derive(Copy, Eq)
+enum Msg {
+    Sample(u64), OpenFolder, SaveGcode, Preset(u64), RunCam, Play, Tick, Seek(f32), Speed(u64), Tab(u64), Layer(u64),
+    ToolDia, Depth, Passes, Fit, ZoomIn, ZoomOut, Connect, Disconnect, Home, Unlock, Jog(u64),
+    RunJob, Hold, Resume, Abort, Poll
+}
+
+fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+fn api_post<T: std.Json, R: std.Json>(path: str, value: T) -> R needs { http.Client } fails { http.ClientError } {
+    let q = http.ClientRequest.post("${BASE}${path}").with_json(value).with_timeout(http.ClientTimeout { total_ms: 5000 }).with_max_response_bytes(16*1024*1024)
+    http.Client.execute(q)?.filter_status_ok()?.json<R>()?
+}
+fn get_path(path: str) -> http.ClientResponse needs { http.Client } fails { http.ClientError } {
+    // The only accepted origin is the loopback URL above. Server-returned paths are not URLs.
+    http.Client.execute(http.ClientRequest.get("${BASE}${path}").with_timeout(http.ClientTimeout { total_ms: 5000 }).with_max_response_bytes(16*1024*1024))?.filter_status_ok()?
+}
+fn f32_at(bytes: [u8], at: u64) -> f32 { std.f32.from_bits(std.bytes.load_u32_le(bytes, at)) }
+fn decode_trace(bytes: [u8], count: u64, stride: u64) -> Option<Vec<Segment>> {
+    if stride != 11 || count > 250000 || bytes.len() != count*44 { return .None }
+    let out: Vec<Segment> = []
+    for i in 0..count {
+        let p = i*44
+        let a = [f32_at(bytes,p), f32_at(bytes,p+4), f32_at(bytes,p+8), f32_at(bytes,p+12), f32_at(bytes,p+16), f32_at(bytes,p+20),f32_at(bytes,p+24),f32_at(bytes,p+28),f32_at(bytes,p+32),f32_at(bytes,p+36),f32_at(bytes,p+40)]
+        for n in a { if !std.f32.is_finite(n) { return .None } }
+        if a[6] < 0.0 || a[7] < a[6] || a[8] < -1.0 || a[8] > 1000.0 || a[9] < 0.0 || a[9] > 63.0 || a[10] < 0.0 || a[10] > 100000000.0 { return .None }
+        out.push(Segment { ax:a[0],ay:a[1],az:a[2],bx:a[3],by:a[4],bz:a[5],t0:a[6],t1:a[7],tool:a[8].to_i64(),flags:a[9].to_u64(),line:a[10].to_u64() })
+    }
+    .Some(move out)
+}
+fn add_ring(ring: [f32], mut edges: Vec<Edge>) {
+    if ring.len() < 6 || ring.len()%2 != 0 { return }
+    let n = ring.len()/2
+    for i in 0..n {
+        let j = (i+1)%n
+        edges.push(Edge { a: XY { x:ring[i*2], y:ring[i*2+1] }, b:XY { x:ring[j*2],y:ring[j*2+1] } })
+    }
+}
+fn load_run(mut s: State) needs { http.Client } {
+    s.playing = false
+    s.loaded = false // prevent use of stale programs after failed regeneration
+    s.error = false
+    try {
+        let req = RunRequest { sample: if s.dir!=""{""}else{SAMPLES[s.sample].clone()}, dir:s.dir.clone(), preset: PRESETS[s.preset].clone(), options: Options { isolation: Isolation { tool_diameter:s.tool_dia, depth:s.depth, passes:s.passes } } }
+        let reply = api_post<RunRequest, RunReply>("/api/run", req)?
+        if !reply.ok { s.notice = "CAM rejected the request"; s.error=true; return }
+        let r = move reply.run
+        // Construct known relative paths from returned run id. No arbitrary URL or hardware I/O.
+        let bytes = get_path("/api/runs/${r.id}/trace.bin")?
+        let .Some(seg) = decode_trace(bytes.bytes(),r.trace.segments,r.trace.stride) else { s.notice="Invalid simulator trace";s.error=true;return }
+        let code = get_path("/api/runs/${r.id}/job.gcode")?.text()?
+        let edges: Vec<Edge> = []
+        for island in r.copper { for ring in island { add_ring(ring.view_of(),mut edges) } }
+        s.time = r.timeline.total_s
+        s.traces = move seg
+        s.edges = move edges
+        s.code = move code
+        s.loaded = true
+        s.notice = if r.summary.simulation.ok { "CAM + simulated execution complete" } else { "Simulation returned errors; job disabled" }
+        s.error = !r.summary.simulation.ok
+        s.run = move r
+    } catch { err => { s.notice = "Local CAM/trace request failed"; s.error = true } }
+}
+fn call_action(mut s: State, name: str, label: str) needs { http.Client } {
+    if s.session == "" { return }
+    if (name=="machine_home" || name=="machine_unlock") && (s.job_phase=="queued" || s.job_phase=="running") {return}
+    try {
+        let r = api_post<SessionRequest,Basic>("/bridge/tools/${name}", SessionRequest { session_id:s.session.clone() })?
+        s.notice = if r.ok { label.clone() } else { "Simulator rejected action" }
+        s.error = !r.ok
+    } catch { _ => { s.notice = "Simulator request failed"; s.error=true } }
+}
+fn poll(mut s: State) needs { http.Client } {
+    if s.session == "" { return }
+    try {
+        let r = api_post<SessionRequest, Reply<Status>>("/bridge/tools/machine_status", SessionRequest { session_id:s.session.clone() })?
+        if r.ok { s.status=move r.result }
+        if s.job != "" {
+            let j=api_post<JobPoll,Reply<JobStatus>>("/bridge/tools/job_status",JobPoll { job_id:s.job.clone() })?
+            if j.ok { s.job_phase=j.result.phase.clone(); match j.result.progress { .Some(n)=>s.job_progress=n,.None=>{} }; if s.job_phase=="completed" {s.notice="Virtual CNC job completed"} }
+        }
+    } catch { _ => { s.notice="Simulator status unavailable"; s.error=true } }
+}
+fn connect(mut s: State) needs { http.Client } {
+    if s.session != "" { return }
+    try {
+        let r=api_post<Connect,Reply<ConnectInfo>>("/bridge/tools/machine_connect", Connect { transport:Transport { preset:PRESETS[s.preset].clone() } })?
+        if r.ok {
+            // Verify the session is simulator-backed before retaining it.
+            if r.result.transport.starts_with("simulator:") {
+                s.session=r.result.session_id.clone()
+                s.notice="Connected to ${r.result.transport}"
+                s.error=false
+                poll(mut s)
+            } else { s.notice="Non-simulator transport refused";s.error=true }
+        }
+    } catch { _ => { s.notice="Could not connect to local simulator";s.error=true } }
+}
+fn run_job(mut s: State) needs { http.Client } {
+    if !s.loaded || !s.run.summary.simulation.ok || s.session == "" || s.job_phase=="queued" || s.job_phase=="running" { return }
+    try {
+        let j=api_post<JobRequest,Reply<JobInfo>>("/bridge/tools/machine_run_gcode",JobRequest { session_id:s.session.clone(), gcode:s.code.clone(),label:s.run.name.clone() })?
+        if j.ok {s.job=j.result.job_id.clone();s.job_lines=j.result.lines;s.job_phase="queued";s.job_progress=0.0;s.notice="Simulator job queued";s.error=false}
+    } catch { _ => { s.notice="Simulator job rejected";s.error=true } }
+}
+fn jog(mut s: State, axis: u64) needs { http.Client } {
+    if s.session == "" || s.job_phase=="queued" || s.job_phase=="running" {return}
+    let req=JogRequest { session_id:s.session.clone(), x:if axis==0 {1.0} else if axis==1 {-1.0}else{0.0}, y:if axis==2 {1.0}else if axis==3{-1.0}else{0.0}, z:if axis==4 {1.0}else if axis==5{-1.0}else{0.0} }
+    try { let _=api_post<JogRequest,Basic>("/bridge/tools/machine_jog",req)?; poll(mut s) }
+    catch { _ => { s.notice="Virtual jog rejected";s.error=true } }
+}
+fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> needs { http.Client, ui.desktop.Host, std.sys.Fs } {
+    match msg {
+        .Sample(i) => { if s.session=="" { s.sample=i;s.dir="";load_run(mut s) } }
+        .OpenFolder => {
+            if s.session=="" {
+                try {
+                    let picked=ui.desktop.open_files(ui.desktop.OpenFileOptions { title:.Some("Select Gerber and drill folder"),prompt:.Some("Load board"),can_choose_files:false,can_choose_directories:true })?
+                    match picked {
+                        .Some(paths)=>{if paths.len()==1 {s.dir=paths[0].clone();load_run(mut s)}},
+                        .None=>{}
+                    }
+                } catch { _=>{s.notice="Could not open the folder picker";s.error=true} }
+            }
+        }
+        .SaveGcode => {
+            if s.loaded && s.run.summary.simulation.ok {
+                try {
+                    let pick=ui.desktop.save_file(ui.desktop.SaveFileOptions { title:.Some("Save simulated G-code"),default_name:.Some(s.run.gcode.filename.clone()),allowed_extensions:["gcode"] })?
+                    match pick {
+                        .Some(path)=>{std.sys.write_text(path,s.code)?;s.notice="G-code saved";s.error=false},
+                        .None=>{}
+                    }
+                } catch { _=>{s.notice="Could not save G-code";s.error=true} }
+            }
+        }
+        .Preset(i) => { if s.session=="" { s.preset=i;load_run(mut s) } }
+        .RunCam => { if s.session=="" { load_run(mut s) } }
+        .Play => { if s.loaded { s.playing=!s.playing;if s.playing {if s.time>=s.run.timeline.total_s{s.time=0.0};cmds.after(std.time.millis(80),.Tick)} } }
+        .Tick => { if s.playing { s.time=std.num.min(s.time+s.speed*0.08,s.run.timeline.total_s); if s.time>=s.run.timeline.total_s{s.playing=false}else{cmds.after(std.time.millis(80),.Tick)} } }
+        .Seek(t) => { s.time=t;s.playing=false }
+        .Speed(i) => { s.speed=if i==0 {1.0}else if i==1{10.0}else if i==2{60.0}else{300.0} }
+        .Tab(i) => { s.tab=i }
+        .Layer(i) => { s.layers[i]=!s.layers[i] }
+        .ToolDia => { if s.session=="" { s.tool_dia=if s.tool_dia<0.19 {0.2}else if s.tool_dia<0.29 {0.3}else{0.15};load_run(mut s) } }
+        .Depth => { if s.session=="" { s.depth=if s.depth<0.049 {0.05}else if s.depth<0.079 {0.08}else{0.03};load_run(mut s) } }
+        .Passes => { if s.session=="" { s.passes=if s.passes==3 {1}else{s.passes+1};load_run(mut s) } }
+        .Fit => { s.zoom=1.0 }
+        .ZoomIn => { s.zoom=std.num.min(s.zoom*1.15,3.0) }
+        .ZoomOut => { s.zoom=std.num.max(s.zoom/1.15,0.6) }
+        .Connect => { connect(mut s);if s.session!=""&&!s.poll_active{s.poll_active=true;cmds.after(std.time.millis(700),.Poll)} }
+        .Disconnect => { call_action(mut s,"machine_disconnect","Simulator disconnected");s.session="";s.job="";s.status=Status {};s.job_phase="No job running";s.job_progress=0.0 }
+        .Home => {call_action(mut s,"machine_home","Virtual homing requested");poll(mut s)}
+        .Unlock => {call_action(mut s,"machine_unlock","Virtual unlock requested");poll(mut s)}
+        .Jog(i) => {jog(mut s,i)}
+        .RunJob => {run_job(mut s)}
+        .Hold => {call_action(mut s,"machine_feed_hold","Virtual feed hold")}
+        .Resume => {call_action(mut s,"machine_resume","Virtual resume")}
+        .Abort => {call_action(mut s,"machine_abort","Virtual abort")}
+        .Poll => {if s.session!=""{poll(mut s);cmds.after(std.time.millis(700),.Poll)}else{s.poll_active=false}}
+    }
+    move cmds
+}
+fn scale(s: State) -> f32 { std.num.min((CANVAS_W-72.0)/s.run.board.width,(CANVAS_H-56.0)/s.run.board.height)*s.zoom }
+fn pt(s: State,x:f32,y:f32) -> ui.canvas.Pt {
+    let z=scale(s)
+    ui.canvas.Pt.new(CANVAS_W*0.5+(x-s.run.board.width*0.5)*z,CANVAS_H*0.5+(s.run.board.height*0.5-y)*z)
+}
+fn stroke(hex:u32,w:f32)->ui.canvas.StrokeStyle{ui.canvas.StrokeStyle {ink:rgb(hex),width:w,caps:ui.CAP_ROUND}}
+fn rect(mut c:ui.canvas.Ctx,a:ui.canvas.Pt,b:ui.canvas.Pt,hex:u32){
+    c.tri_solid(a,ui.canvas.Pt.new(b.x,a.y),b,rgb(hex),0u32)
+    c.tri_solid(a,b,ui.canvas.Pt.new(a.x,b.y),rgb(hex),0u32)
+}
+fn paint_base(s: State, mut c:ui.canvas.Ctx){
+    rect(mut c,pt(s,0.0,s.run.board.height),pt(s,s.run.board.width,0.0),0x51442e)
+    if s.layers[0] {
+        for ring in s.run.board.outline {
+            let n=ring.len()/2
+            if n>=3 { for i in 0..n {let j=(i+1)%n;c.line(pt(s,ring[i*2],ring[i*2+1]),pt(s,ring[j*2],ring[j*2+1]),stroke(0x839c81,1.5))} }
+        }
+    }
+}
+fn paint_edges(s:State, first:u64, end:u64,mut c:ui.canvas.Ctx){
+    for i in first..end{let e=s.edges[i];c.line(pt(s,e.a.x,e.a.y),pt(s,e.b.x,e.b.y),stroke(0xbda36c,0.8))}
+}
+fn paint_trace(s:State,first:u64,end:u64,mut c:ui.canvas.Ctx){
+    for i in first..end{
+        let e=s.traces[i]
+        if e.t0>s.time{continue}
+        let cutting=(e.flags & 16u64)!=0
+        let rapid=(e.flags & 32u64)!=0
+        if !cutting && (!s.layers[6] || !rapid) {continue}
+        if cutting && e.tool==1 && !s.layers[2]{continue}
+        if cutting && e.tool==3 && !s.layers[4]{continue}
+        if cutting && (e.tool==2 || e.tool<0) {continue}
+        let ratio=if e.t1>s.time && e.t1>e.t0{(s.time-e.t0)/(e.t1-e.t0)}else{1.0}
+        let hex=if rapid{0x4c6173}else if e.tool==3{0xef9752}else{0x45c6db}
+        c.line(pt(s,e.ax,e.ay),pt(s,e.ax+(e.bx-e.ax)*ratio,e.ay+(e.by-e.ay)*ratio),stroke(hex,if rapid{0.6}else if e.tool==3{3.0}else{1.8}))
+    }
+}
+fn paint_marks(s:State, mut c:ui.canvas.Ctx){
+    if s.layers[3]{for d in s.run.drills{
+        let show=match d.t{.Some(t)=>t<=s.time,.None=>true}
+        if show{c.arc(pt(s,d.x,d.y),std.num.max(d.d*scale(s)*0.25,2.0),0.0,6.283185,stroke(0xf4cc76,std.num.max(d.d*scale(s)*0.5,1.0)))}
+    }}
+    if s.layers[5]{for p in s.run.probes{c.arc(pt(s,p.x,p.y),2.8,0.0,6.283185,stroke(0x69bcb3,1.4))}}
+    if s.layers[4]{for t in s.run.tabs{let p=pt(s,t.x,t.y);rect(mut c,ui.canvas.Pt.new(p.x-5.0,p.y-5.0),ui.canvas.Pt.new(p.x+5.0,p.y+5.0),0xeac470)}}
+    if s.layers[1]{match s.run.dfm{.Some(f)=>{for q in f.findings{if q.severity=="error"{c.arc(pt(s,q.at.x,q.at.y),5.0,0.0,6.283185,stroke(0xfb7377,1.6))}}},.None=>{}}}
+}
+fn current(s:State)->Option<Segment>{
+    if s.traces.len()==0{return .None}
+    for e in s.traces{if e.t1>=s.time{return .Some(e)}}
+    .Some(s.traces[s.traces.len()-1])
+}
+fn tool_head(s:State,mut c:ui.canvas.Ctx){
+    match current(s){.Some(e)=>{
+        let r=if e.t1<=e.t0{1.0}else{std.num.min(1.0,std.num.max(0.0,(s.time-e.t0)/(e.t1-e.t0)))}
+        let p=pt(s,e.ax+(e.bx-e.ax)*r,e.ay+(e.by-e.ay)*r)
+        c.arc(p,7.0,0.0,6.283185,stroke(0xfffff2,1.5))
+    },.None=>{}}
+}
+fn button(mut v:ui.View<Msg>,key:str,label:str,msg:Msg,active:bool,off:bool){
+    let style=ui.kit.ButtonStyle{kind:if active{.Primary}else{.Secondary},size:.Sm,disabled:off}
+    ui.kit.button(mut v,key,label,style,.Dark,msg)
+}
+fn heading(mut v:ui.View<Msg>,key:str,label:str){
+    v.text(key,label,v.style(ui.Style{font:ui.Font.sized(12.0,ui.FACE_SEMIBOLD),color:.Some(rgb(0x9fb1c5))}))
+}
+fn note(mut v:ui.View<Msg>,key:str,label:str){
+    v.text(key,label,v.style(ui.Style{font:ui.Font.sized(12.0,ui.FACE_REGULAR),color:.Some(rgb(0xb0bdcc))}))
+}
+fn fmt_time(t:f32)->str{let sec=std.num.max(0.0,t).to_u64();"${sec/60}:${if sec%60<10{"0"}else{""}}${sec%60}"}
+fn fmt(n:f32)->str{let a=std.f32.round(n.abs()*1000.0).to_u64();let f=a%1000;"${if n<0.0{"-"}else{""}}${a/1000}.${if f<10{"00"}else if f<100{"0"}else{""}}${f}"}
+fn draw(s:State,mut v:ui.View<Msg>){
+    let bg=v.style(ui.Style{bg:.Some(rgb(0x111923)),pad:ui.Insets.all(14.0)})
+    let card=v.style(ui.Style{bg:.Some(rgb(0x1b2734)),radius:9.0,border_w:1.0,border:.Some(rgb(0x2e3d4b)),pad:ui.Insets.all(12.0)})
+    let viewbg=v.style(ui.Style{bg:.Some(rgb(0x101820)),radius:8.0,clip_children:true})
+    let title=v.style(ui.Style{font:ui.Font.sized(22.0,ui.FACE_SEMIBOLD),color:.Some(rgb(0xe8f2fb))})
+    let accent=v.style(ui.Style{font:ui.Font.sized(12.0,ui.FACE_SEMIBOLD),color:.Some(rgb(0x6bd4e3))})
+    let disable=s.session!=""
+    v.col("root",ui.Box{w:.Fill,h:.Fill,gap:12.0,style:bg}){mut v=>
+        v.row("toolbar",ui.Box{align:.Center,gap:12.0}){mut v=>
+            v.text("brand","fabmill",title);note(mut v,"studio","PCB MILL STUDIO")
+            v.space()
+            v.text("job",if s.loaded{"${s.run.name} · ${fmt(s.run.board.width)} × ${fmt(s.run.board.height)} mm"}else{"No board loaded"},accent)
+            v.space()
+            for i in 0..3u64{button(mut v,"preset${i}",PRESETS[i],.Preset(i),s.preset==i,disable)}
+            button(mut v,"cam","Run CAM + simulation",.RunCam,true,disable)
+            button(mut v,"save","Save G-code",.SaveGcode,false,!s.loaded||!s.run.summary.simulation.ok)
+        }
+        v.row("main",ui.Box{w:.Fill,h:.Fill,align:.Start,gap:12.0}){mut v=>
+            v.scroll("left",ui.Box{w:.Fixed(232.0),h:.Fill,style:card,gap:10.0}){mut v=>
+                heading(mut v,"filehead","BOARD FILES")
+                button(mut v,"folder","Choose board folder…",.OpenFolder,false,disable)
+                note(mut v,"samples","SAMPLES")
+                button(mut v,"a13","A13 · USB hub / FFC",.Sample(0),s.sample==0&&s.dir=="",disable)
+                button(mut v,"small","Small sample board",.Sample(1),s.sample==1&&s.dir=="",disable)
+                for i in 0..s.run.files.len(){let file=s.run.files[i];note(mut v,"f${i}","${file.role}${if file.used {"  ✓"}else{"  (ignored)"}}")}
+                ui.kit.divider_h(mut v,"d1",.Dark)
+                heading(mut v,"opt","CAM SETTINGS")
+                button(mut v,"dia","Isolation Ø ${fmt(s.tool_dia)}",.ToolDia,false,disable)
+                button(mut v,"depth","Depth ${fmt(s.depth)} mm",.Depth,false,disable)
+                button(mut v,"passes","Isolation passes  ${s.passes}",.Passes,false,disable)
+                ui.kit.divider_h(mut v,"d2",.Dark)
+                heading(mut v,"layers","LAYERS")
+                let names=["Board outline","Clearance findings","Isolation paths","Drills","Outline / tabs","Probe grid","Rapids"]
+                for i in 0..7u64{ui.kit.switch(mut v,"layer${i}",names[i],s.layers[i],.Layer(i),.Dark)}
+                heading(mut v,"copper","Copper contours always shown")
+            }
+            v.col("center",ui.Box{w:.Fixed(775.0),h:.Fill,gap:10.0}){mut v=>
+                v.col("viewer",ui.Box{style:viewbg,gap:6.0}){mut v=>
+                    v.row("legend",ui.Box{align:.Center,gap:8.0}){mut v=>
+                        v.text("isolation","■ isolation",v.style(ui.Style{color:.Some(rgb(0x45c6db))}))
+                        v.text("drill","● drills",v.style(ui.Style{color:.Some(rgb(0xf4cc76))}))
+                        v.text("outline","■ outline",v.style(ui.Style{color:.Some(rgb(0xef9752))}))
+                        v.space();button(mut v,"fit","Fit",.Fit,false,false);button(mut v,"plus","+",.ZoomIn,false,false);button(mut v,"minus","−",.ZoomOut,false,false)
+                    }
+                    if s.loaded {
+                        v.stack("board",ui.Box{w:.Fixed(CANVAS_W),h:.Fixed(CANVAS_H)}){mut v=>
+                            v.canvas("base",ui.Size{w:CANVAS_W,h:CANVAS_H}){mut c,_=>paint_base(s,mut c)}
+                            let ec=(s.edges.len()+CHUNK-1)/CHUNK
+                            for i in 0..ec{
+                                let start=i*CHUNK;let end=std.num.min(start+CHUNK,s.edges.len())
+                                v.canvas("edge${i}",ui.Size{w:CANVAS_W,h:CANVAS_H}){mut c,_=>paint_edges(s,start,end,mut c)}
+                            }
+                            let tc=(s.traces.len()+CHUNK-1)/CHUNK
+                            for i in 0..tc{
+                                let start=i*CHUNK;let end=std.num.min(start+CHUNK,s.traces.len())
+
+                                v.canvas("cut${i}",ui.Size{w:CANVAS_W,h:CANVAS_H}){mut c,_=>paint_trace(s,start,end,mut c)}
+                            }
+                            v.canvas("marks",ui.Size{w:CANVAS_W,h:CANVAS_H}){mut c,_=>paint_marks(s,mut c)}
+                            v.canvas("head",ui.Size{w:CANVAS_W,h:CANVAS_H}){mut c,_=>tool_head(s,mut c)}
+                        }
+                    } else { note(mut v,"empty","Load an example or check the local fabmill server.") }
+                }
+                v.col("timeline",ui.Box{style:card,gap:8.0}){mut v=>
+                    v.row("seekrow",ui.Box{align:.Center,gap:8.0}){mut v=>
+                        button(mut v,"play",if s.playing{"Pause"}else{"Play"},.Play,true,!s.loaded)
+                        ui.kit.slider(mut v,"scrub","Timeline",s.time,ui.kit.SliderSpec{max:s.run.timeline.total_s,step:0.02,width:430.0,disabled:!s.loaded},.Dark,|x|.Seek(x))
+                        note(mut v,"time","${fmt_time(s.time)} / ${fmt_time(s.run.timeline.total_s)}")
+                        button(mut v,"speed1","1×",.Speed(0),s.speed==1.0,false)
+                        button(mut v,"speed60","60×",.Speed(2),s.speed==60.0,false)
+                        button(mut v,"speed300","300×",.Speed(3),s.speed==300.0,false)
+                    }
+                    match current(s){.Some(e)=>{
+                        v.row("detail",ui.Box{gap:12.0}){mut v=>
+                            v.text("tool","TOOL T${e.tool}",accent)
+                            note(mut v,"pos","WORK ${fmt(e.bx)}, ${fmt(e.by)}")
+                            note(mut v,"z","MACHINE Z ${fmt(e.bz)}")
+                            note(mut v,"line","G-CODE LINE ${e.line}")
+                        }
+                    },.None=>{}}
+                }
+                v.text("notice",s.notice,v.style(ui.Style{color:.Some(rgb(if s.error{0xfb7377}else{0x89d9b1}))}))
+            }
+            v.col("right",ui.Box{w:.Fixed(310.0),h:.Fill,gap:10.0}){mut v=>
+                ui.kit.tabs(mut v,"tabs",["Summary","Tools","Findings","Machine"],s.tab,.Pill,.Dark,|i|.Tab(i))
+                v.scroll("rightscroll",ui.Box{h:.Fill,w:.Fill,style:card,gap:12.0}){mut v=>
+                    if s.tab==0{
+                        heading(mut v,"summary","SIMULATION SUMMARY")
+                        note(mut v,"success",if s.loaded&&s.run.summary.simulation.ok{"Simulation completed"}else{"No passing simulation"})
+                        note(mut v,"est","Estimated time  ${fmt_time(s.run.timeline.total_s)}")
+                        note(mut v,"lines","${s.run.gcode.lines} G-code lines")
+                        note(mut v,"paths","${s.run.summary.cam.isolation_paths} isolation paths")
+                        note(mut v,"drills","${s.run.drills.len()} drill hits")
+                    }else if s.tab==1{
+                        heading(mut v,"tools","TOOL PLAN")
+                        for i in 0..s.run.tools.len(){let t=s.run.tools[i];note(mut v,"t${i}","T${t.number} ${t.name} · ${t.change}")}
+                    }else if s.tab==2{
+                        heading(mut v,"findings","CLEARANCE FINDINGS")
+                        match s.run.dfm{.Some(d)=>{
+                           note(mut v,"count","${d.violations} errors · ${d.marginal} marginal")
+                           for i in 0..std.num.min(d.findings.len(),20u64){let f=d.findings[i];note(mut v,"find${i}","${f.severity} ${fmt(f.gap)} mm at ${fmt(f.at.x)}, ${fmt(f.at.y)}")}
+                        },.None=>note(mut v,"none","No report")}
+                    }else{
+                        heading(mut v,"conn","CONNECTION")
+                        v.text("simonly","SIMULATOR ONLY · HARDWARE OFF",accent)
+                        note(mut v,"driver","grbl / grblHAL · ${PRESETS[s.preset]}")
+                        v.row("connect",ui.Box{gap:6.0,align:.Center}){mut v=>
+                            button(mut v,"co","Connect",.Connect,true,disable)
+                            button(mut v,"dc","Disconnect",.Disconnect,false,!disable)
+                        }
+                        v.row("home",ui.Box{gap:6.0}){mut v=>
+                            button(mut v,"h","Home",.Home,false,!disable)
+                            button(mut v,"u","Unlock",.Unlock,false,!disable)
+                        }
+                        ui.kit.divider_h(mut v,"dd",.Dark)
+                        heading(mut v,"status","STATUS")
+                        v.text("state",s.status.state,accent)
+                        note(mut v,"mpos","MPos ${fmt(s.status.mpos.x)}, ${fmt(s.status.mpos.y)}, ${fmt(s.status.mpos.z)}")
+                        note(mut v,"work","WPos ${fmt(s.status.wpos.x)}, ${fmt(s.status.wpos.y)}, ${fmt(s.status.wpos.z)}")
+                        note(mut v,"rpm","Spindle ${fmt(s.status.spindle)} RPM")
+                        heading(mut v,"joghead","JOG · 1 mm / 300 mm/min")
+                        v.row("jog1",ui.Box{gap:8.0}){mut v=>button(mut v,"xp","X+",.Jog(0),false,!disable);button(mut v,"xm","X−",.Jog(1),false,!disable);button(mut v,"yp","Y+",.Jog(2),false,!disable)}
+                        v.row("jog2",ui.Box{gap:8.0}){mut v=>button(mut v,"ym","Y−",.Jog(3),false,!disable);button(mut v,"zp","Z+",.Jog(4),false,!disable);button(mut v,"zm","Z−",.Jog(5),false,!disable)}
+                        ui.kit.divider_h(mut v,"ddd",.Dark)
+                        heading(mut v,"job","JOB")
+                        button(mut v,"run","Run job on virtual CNC",.RunJob,true,!disable||!s.loaded||!s.run.summary.simulation.ok||s.job_phase=="queued"||s.job_phase=="running")
+                        v.row("jobbuttons",ui.Box{gap:6.0}){mut v=>button(mut v,"hold","Hold",.Hold,false,!disable);button(mut v,"resume","Resume",.Resume,false,!disable);button(mut v,"abort","Abort",.Abort,false,!disable)}
+                        note(mut v,"jobphase",s.job_phase)
+                        if s.job!=""{ui.kit.progress_bar(mut v,"jobprogress",s.job_progress,260.0,.Dark);note(mut v,"joblines","${s.job_lines} lines · ${(s.job_progress*100.0).to_u64()}%")}
+                    }
+                }
+            }
+        }
+    }
+}
+pub fn main() -> u8 {
+    provide {std.sys.Host,tls.Disabled,http.DnsLookup,http.ClientFetch(http.ClientFetchConfig{allow_http:true,allow_private_ips:true}),ui.WindowHost,ui.desktop.DesktopSys,ui.desktop.Host.Live} {
+        if (std.sys.Env.var("FABMILL_CAPTURE") ?? "") == "1" { return capture() }
+        let s = State {}
+        load_run(mut s)
+        ui.run("fabmill — native PCB mill studio",1370.0,810.0,move s,draw,on)
+    }
+}

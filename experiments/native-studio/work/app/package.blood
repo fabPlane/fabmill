@@ -1,0 +1,11 @@
+Package {
+    name: "studio"
+    entry: "studio.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    deps: [
+        Dep { name: "ui", allow_ffi: true },
+        Dep { name: "ui.desktop", allow_ffi: true },
+        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "tls", caps: [.Fs] }
+    ]
+}
