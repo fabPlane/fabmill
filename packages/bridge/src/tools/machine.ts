@@ -107,7 +107,7 @@ export const machineConnect = defineTool({
   name: "machine_connect",
   toolset: "machine",
   description:
-    "Connect a machine: driver grbl|carvera|lpkf over a simulator preset, TCP or serial. Real hardware (tcp/serial) requires allowHardware: true.",
+    "Connect a machine: driver grbl|carvera|lpkf over a simulator preset, TCP or serial. Real hardware (tcp/serial) requires allowHardware: true; lpkf is simulator-only.",
   inputSchema: ConnectRequestSchema.shape,
   annotations: DESTRUCTIVE,
   localOnly: true,

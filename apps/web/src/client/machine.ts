@@ -56,9 +56,9 @@ export class MachinePanel {
         <h2>Connection <span class="pill info" id="mConnPill">bridge: embedded</span></h2>
         <div class="mrow">
           <label class="field"><span>Driver</span>
-            <select id="mDriver"><option value="grbl">grbl / grblHAL</option><option value="carvera">carvera</option><option value="lpkf">lpkf (provisional)</option></select></label>
+            <select id="mDriver"><option value="grbl">grbl / grblHAL</option><option value="carvera">carvera</option><option value="lpkf">lpkf (simulator only)</option></select></label>
           <label class="field"><span>LPKF model</span>
-            <select id="mModel"><option value="">preset / required on hardware</option><option>S62</option><option>S63</option><option>S64</option><option>S103</option><option>S104</option></select></label>
+            <select id="mModel"><option value="">from preset</option><option>S62</option><option>S63</option><option>S64</option><option>S103</option><option>S104</option></select></label>
           <label class="field"><span>Transport</span>
             <select id="mTransport"><option value="simulator">Simulator (preset)</option>${hw ? '<option value="tcp">TCP (hardware)</option><option value="serial">Serial (hardware)</option>' : ""}</select></label>
         </div>

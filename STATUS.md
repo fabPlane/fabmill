@@ -82,8 +82,13 @@ The numbered dialect uses zero-based axes, positive-down depths, native AA arcs,
 whole thousands of RPM and masked vacuum writes. Status bits, Z setup arguments,
 tool selection and physical operation remain unverified. Programs must supply a
 suitable work origin and tool offsets. Probing and autolevelling are unsupported.
-Hardware requires `--allow-hardware`. Select `--driver lpkf-smcu2` for S62 or
-`--driver lpkf --model S103 ` for the numbered dialect on S103.
+
+**Simulator-only.** Every LPKF model refuses TCP and serial connections, even with
+`--allow-hardware`. That includes a simulator served over TCP, which can't be told apart from
+a machine. To lift this, remove `assertLpkfSimulatorOnly` once these are checked on a real
+controller: motion and stop behaviour, controller identity (S63 and S64 share an ID),
+cover-open and status replies, and a heartbeat that is required rather than optional.
+
 
 A machine event, or a stop the controller does not confirm, blocks jobs, manual motion,
 spindle start and raw commands until you reconnect. Status, stop, clear and spindle-off
