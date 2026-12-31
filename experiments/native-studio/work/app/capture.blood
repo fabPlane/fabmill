@@ -1,0 +1,17 @@
+namespace studio
+
+// Reproducible image from the actual native renderer, on the public A13 fixture.
+// Creates no machine session and never starts a job.
+fn capture() -> u8 needs {http.Client,ui.WindowHost} {
+        let s=State {}
+        load_run(mut s)
+        if !s.loaded {return 2u8}
+        let sh=ui.Window.open(1370.0,810.0,"fabmill native studio screenshot",.Dark,.Headless {})
+        if !sh.is_open(){return 3u8}
+        defer sh.close()
+        let sc=ui.Scene.new<Msg>(1370.0,810.0)
+        let k=sc.step_host_with(s,mut sh,draw)
+        let _=sh.present_offscreen(mut sc,k,true)
+        if !sh.screenshot("native-studio.png"){return 4u8}
+        0u8
+}

@@ -1,0 +1,59 @@
+namespace studio
+test "trace decoder accepts the real tool-setter sentinel, rejects wrong stride and truncated payload" {
+    let bytes: Vec<u8> = []
+    for n in [0.0f32,0.0,0.0,1.0,1.0,-2.0,0.1,0.2,-1.0,37.0,523.0] { bytes.push_u32_le(n.to_bits()) }
+    let .Some(rows)=decode_trace(bytes.view_of(),1,11) else {assert false;return}
+    assert rows.len()==1 && rows[0].tool == -1 && rows[0].flags==37 && rows[0].line==523
+    assert decode_trace(bytes.view_of(),1,10) is .None
+    assert decode_trace(bytes.view_of(),2,11) is .None
+}
+test "invalid negative tool and nonfinite trace fields rejected" {
+    let bytes: Vec<u8> = []
+    for n in [0.0f32,0.0,0.0,1.0,1.0,-2.0,0.1,0.2,-2.0,37.0,523.0] { bytes.push_u32_le(n.to_bits()) }
+    assert decode_trace(bytes.view_of(),1,11) is .None
+}
+test "native connect always requests simulator transport, rejects hardware response" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/bridge/tools/machine_connect",200,r#"{"ok":true,"result":{"sessionId":"not-ours","transport":"serial:device"}}"#)
+        let s=State{}
+        connect(mut s)
+        assert s.session=="" && s.error
+        let seen=http.ClientStubCtrl.requests()
+        assert seen.len()==1
+        assert seen[0].url=="http://127.0.0.1:4378/bridge/tools/machine_connect"
+        match seen[0].body {
+            .Json{data}=>{let r=std.json.decode<Connect>(data)?;assert r.transport.kind=="simulator" && !r.allow_hardware},
+            _=>{assert false}
+        }
+    }
+}
+test "no stale, failed, disconnected, or already-running job can be submitted" {
+    provide { http.Client.Stub(.empty()) } {
+        let s=State{session:"s"}
+        run_job(mut s)
+        s.loaded=true
+        run_job(mut s)
+        s.run.summary.simulation.ok=true
+        s.session=""
+        run_job(mut s)
+        s.session="s"
+        s.job_phase="running"
+        run_job(mut s)
+        assert http.ClientStubCtrl.request_count()==0
+    }
+}
+test "successful simulator job request uses the generated G-code without editing" {
+    provide { http.Client.Stub(.empty()) } {
+        http.ClientStubCtrl.on_post("/bridge/tools/machine_run_gcode",200,r#"{"ok":true,"result":{"jobId":"virtual-test","lines":2}}"#)
+        let s=State{session:"sim",loaded:true,code:"G21\nM30"}
+        s.run.summary.simulation.ok=true
+        run_job(mut s)
+        assert s.job=="virtual-test" && s.job_phase=="queued" && s.job_lines==2
+        let seen=http.ClientStubCtrl.requests()
+        assert seen.len()==1
+        match seen[0].body {
+            .Json{data}=>{let r=std.json.decode<JobRequest>(data)?;assert r.session_id=="sim" && r.gcode=="G21\nM30"},
+            _=>{assert false}
+        }
+    }
+}
