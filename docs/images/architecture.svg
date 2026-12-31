@@ -1,0 +1,104 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1300" height="842" viewBox="0 0 1300 842" role="img" aria-labelledby="title desc">
+  <title id="title">fabmill system architecture</title>
+  <desc id="desc">Board preparation flows from files through CAM and shared pipeline to direct simulation and results. Local bridge and remote simulator-only job server use shared driver contracts; virtual transport is default, physical hardware is a separate local opt-in and not qualified.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L9 5L0 10Z" fill="#44c5ee"/></marker>
+    <marker id="amber" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0 0L9 5L0 10Z" fill="#ffc36a"/></marker>
+    <style>
+      text{font-family:system-ui,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;fill:#e5edf6}
+      .muted{fill:#9bafc4;font-size:15px}.small{fill:#a8bed0;font-size:13px}.sect{fill:#63d5fa;font-size:13px;font-weight:700;letter-spacing:2px}.heading{font-size:21px;font-weight:700}.mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:13px;fill:#81d7f3}.box{fill:#172433;stroke:#32485e;stroke-width:1.4}.flow{fill:none;stroke:#44c5ee;stroke-width:2.4;marker-end:url(#arrow)}.warn{fill:#ffc36a}.line{stroke:#33465b;stroke-width:1}.panel{fill:#101b28;stroke:#26394d;stroke-width:1.2}
+    </style>
+  </defs>
+  <rect width="1300" height="842" rx="20" fill="#0b1420"/>
+  <g transform="translate(35 27)">
+    <circle cx="20" cy="20" r="17" fill="none" stroke="#3ad0f5" stroke-width="2.5"/>
+    <path d="M20 7V33M7 20H33" stroke="#3ad0f5" stroke-width="2.5"/><circle cx="20" cy="20" r="5" fill="#3ad0f5"/>
+    <text x="48" y="26" font-size="30" font-weight="750">fabmill</text>
+    <text x="168" y="26" font-size="22" fill="#899fb6"> / system architecture</text>
+    <text x="48" y="52" class="muted">Shared CAM, independent simulation, controller-specific drivers</text>
+  </g>
+  <rect class="panel" x="28" y="101" width="1244" height="272" rx="16"/>
+  <text class="sect" x="49" y="130">01 · PREPARE AND PREVIEW</text>
+  <text class="small" x="1250" y="130" text-anchor="end">Web app · CLI · remote job preparation</text>
+  <!-- Four-stage direct CAM and simulator path -->
+  <rect class="box" x="49" y="149" width="242" height="177" rx="12"/>
+  <text x="68" y="178" class="heading">Board inputs</text>
+  <text x="68" y="205" class="muted">Gerber top copper</text>
+  <text x="68" y="227" class="muted">Outline / Edge.Cuts</text>
+  <text x="68" y="249" class="muted">Excellon PTH / NPTH</text>
+  <text x="68" y="285" class="small">Files, folder or ZIP</text>
+  <rect class="box" x="316" y="149" width="290" height="177" rx="12"/>
+  <text x="335" y="178" class="heading">Shared preparation</text>
+  <text x="335" y="198" class="mono">pipeline + cam</text>
+  <text x="335" y="225" class="muted">File detection, geometry, offsets</text>
+  <text x="335" y="247" class="muted">Tool plan, drill, isolation, cutout</text>
+  <text x="335" y="269" class="muted">Stock placement and gap findings</text>
+  <text x="335" y="301" font-size="14" font-weight="650" fill="#7ddcf8">OUTPUT: G-code + CAM data</text>
+  <rect class="box" x="631" y="149" width="285" height="177" rx="12"/>
+  <text x="650" y="178" class="heading">Direct simulation</text>
+  <text x="650" y="198" class="mono">simulator · runGcode</text>
+  <text x="650" y="225" class="muted">Virtual stock and board warp</text>
+  <text x="650" y="247" class="muted">Motion, probing and tool changes</text>
+  <text x="650" y="269" class="muted">Limits, alarms and depth model</text>
+  <text x="650" y="301" font-size="14" font-weight="650" fill="#5fd5a3">NO machine connection</text>
+  <rect class="box" x="941" y="149" width="310" height="177" rx="12"/>
+  <text x="960" y="178" class="heading">Inspect results</text>
+  <text x="960" y="205" class="muted">Browser viewer + timeline</text>
+  <text x="960" y="227" class="muted">Summary, tool plan, clearance</text>
+  <text x="960" y="249" class="muted">Trace SVG / JSON and G-code</text>
+  <text x="960" y="285" class="small">Separate CAM and simulator findings</text>
+  <path class="flow" d="M291 237H313"/><path class="flow" d="M606 237H628"/><path class="flow" d="M916 237H938"/>
+  <text class="small" x="49" y="352">A simulation pass is a software prediction; it does not establish electrical continuity or physical machining accuracy.</text>
+  <!-- Control layer -->
+  <rect class="panel" x="28" y="391" width="1244" height="363" rx="16"/>
+  <text class="sect" x="49" y="420">02 · CONTROL AND RUN</text>
+  <text class="small" x="1250" y="420" text-anchor="end">Two distinct control surfaces · common driver contract</text>
+  <rect class="box" x="49" y="445" width="242" height="112" rx="12"/>
+  <text class="heading" x="68" y="472">Local control</text>
+  <text class="muted" x="68" y="500">Web machine panel / CLI</text>
+  <text class="muted" x="68" y="523">Agents and typed client</text>
+  <rect class="box" x="316" y="445" width="280" height="112" rx="12"/>
+  <text class="heading" x="335" y="472">Local bridge</text>
+  <text class="mono" x="335" y="492">HTTP + SSE + MCP</text>
+  <text class="muted" x="335" y="519">Sessions, JobRunner, EventBus</text>
+  <text class="small" x="335" y="540">CLI may use drivers directly</text>
+  <rect class="box" x="49" y="578" width="242" height="128" rx="12"/>
+  <text class="heading" x="68" y="605">Remote jobs</text>
+  <text class="muted" x="68" y="633">fabDesk on another computer</text>
+  <text class="muted" x="68" y="656">Bearer token / pairing</text>
+  <text class="small" x="68" y="682">Submit, watch, cancel</text>
+  <rect class="box" x="316" y="578" width="280" height="128" rx="12"/>
+  <text class="heading" x="335" y="605">Remote job server</text>
+  <text class="mono" x="335" y="625">@fab-mill/server</text>
+  <text class="muted" x="335" y="649">Queue + preflight simulation</text>
+  <text class="muted" x="335" y="671">Interruption handling</text>
+  <text x="335" y="692" font-size="13" font-weight="650" fill="#5fd5a3">SIMULATOR ONLY</text>
+  <path class="flow" d="M291 501H313"/><path class="flow" d="M291 642H313"/>
+  <rect class="box" x="641" y="445" width="289" height="261" rx="12"/>
+  <text class="heading" x="660" y="474">Shared core + drivers</text>
+  <text class="mono" x="660" y="497">MachineDriver / Transport</text>
+  <text class="muted" x="660" y="524">Static preflight and errors</text>
+  <line class="line" x1="660" y1="543" x2="911" y2="543"/>
+  <text font-size="16" font-weight="650" x="660" y="567">Grbl / grblHAL</text>
+  <text font-size="16" font-weight="650" x="660" y="593">Makera Carvera</text>
+  <text font-size="16" font-weight="650" x="660" y="619">LPKF SMCU4</text>
+  <text class="small warn" x="660" y="641">Provisional dialects;</text>
+  <text class="small warn" x="660" y="660">simulator-tested only.</text>
+  <text class="mono" x="660" y="687">Byte I/O via transport</text>
+  <path class="flow" d="M596 501H638"/><path class="flow" d="M596 642H638"/>
+  <rect x="972" y="445" width="279" height="112" rx="12" fill="#142c2b" stroke="#319674" stroke-width="1.6"/>
+  <text class="heading" x="991" y="472" fill="#8ae1bd">Virtual transport</text>
+  <text class="muted" x="991" y="500">Emulated firmware session</text>
+  <text x="991" y="526" font-size="14" font-weight="650" fill="#75dcb0">DEFAULT / no physical machine</text>
+  <rect x="972" y="578" width="279" height="128" rx="12" fill="#2a241f" stroke="#c99150" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text class="heading warn" x="991" y="605">TCP / serial backend</text>
+  <text class="muted" x="991" y="633">Physical machine path</text>
+  <text class="small warn" x="991" y="655">LOCAL OPT-IN ONLY</text>
+  <text class="small warn" x="991" y="678">Physical qualification required</text>
+  <path class="flow" d="M930 501H969"/>
+  <path d="M930 642H969" fill="none" stroke="#ffc36a" stroke-width="2.4" stroke-dasharray="5 4" marker-end="url(#amber)"/>
+  <text class="small" x="49" y="733">The remote job server cannot use the dashed hardware path. The job server first prepares and simulates every upload.</text>
+  <rect x="28" y="770" width="1244" height="48" rx="11" fill="#152436" stroke="#30465c"/>
+  <text x="49" y="800" font-size="14" font-weight="700" fill="#81d7f3">SHARED THROUGHOUT</text>
+  <text x="248" y="800" font-size="15" fill="#c7d7e6">@fab-mill/protocol · Zod schemas for machine status, jobs, events, errors and API contracts</text>
+</svg>
