@@ -1,0 +1,1 @@
+Package { name: "fabsim", src: ".", entry: "fabsim.main", caps: [.Stdio] }

@@ -1,0 +1,23 @@
+namespace fabsim
+test "plain move preserves axis and feed values" {
+    let m=decode_line(b"G1 X-0.125 Y2.5 F80")
+    assert m.kind==2 && m.flags==11
+    assert m.values[0]==-0.125 && m.values[1]==2.5 && m.values[3]==80.0
+}
+test "modal and compound commands stay in fallback" {
+    assert decode_line(b"G20 G0 X1").kind==0
+    assert decode_line(b"G0 X1 X2").kind==0
+    assert decode_line(b"G1 F20").kind==0
+    assert decode_line(b"G0 X1 ;comment").kind==0
+    assert decode_line(b"G0 X1e2").kind==0
+    assert decode_line(b"G0 X10000001").kind==0
+}
+test "signed zero and supported decimal" {
+    let m=decode_line(b"G0 X-0 Y+.125 Z1.")
+    assert m.kind==1 && m.flags==7
+    assert m.values[0].to_bits()==0x8000000000000000u64
+    assert m.values[1]==0.125 && m.values[2]==1.0
+}
+test "invalid or truncated frame rejected" {
+    assert (try {let _=decode_batch(b"FSIM")?;false} catch {Bad.Invalid=>true,Bad.TooLarge=>false})
+}
