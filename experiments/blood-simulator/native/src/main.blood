@@ -1,0 +1,59 @@
+namespace fabsim
+
+// Conservative native batch decoder for ordinary explicit G0/G1 lines.
+// Every other line is tagged fallback for the unchanged simulator interpreter.
+// No machine, file, serial, transport, or network capability.
+@derive(Copy) pub struct Motion { kind:u32=0, flags:u32=0, values:[f64;4]=[0.0;4] }
+priv fn digit(c:u8)->bool {c>='0'&&c<='9'}
+pub fn decode_line(d:[u8])->Motion {
+    if d.len()<4 || d[0]!='G' || (d[1]!='0'&&d[1]!='1') || d[2]!=' ' {return Motion{}}
+    let result=Motion{kind:if d[1]=='0'{1}else{2}}
+    let i=2u64
+    while i<d.len(){
+        if d[i]!=' '||i+2>=d.len(){return Motion{}}
+        let c=d[i+1]
+        let index=if c=='X'{0u64}else if c=='Y'{1u64}else if c=='Z'{2u64}else if c=='F'{3u64}else{return Motion{}}
+        let bit=1u32<<index.to_u32()
+        if result.flags&bit!=0 {return Motion{}}
+        i+=2
+        let start=i
+        if i<d.len()&&(d[i]=='-'||d[i]=='+'){i+=1}
+        let digits=0u64
+        while i<d.len()&&digit(d[i]){i+=1;digits+=1}
+        if i<d.len()&&d[i]=='.'{i+=1;while i<d.len()&&digit(d[i]){i+=1;digits+=1}}
+        if digits==0 || (i<d.len()&&d[i]!=' '){return Motion{}}
+        let v=std.num.parse_f64_bytes(d[start..i])??{return Motion{}}
+        if !v.is_finite() || v.abs()>10000000.0{return Motion{}}
+        result.values[index]=v;result.flags|=bit
+    }
+    if result.flags&7u32==0{return Motion{}}
+    result
+}
+pub enum Bad{Invalid,TooLarge}
+// FSIM version 1 input: magic, u32 version, u32 payload bytes, u32 line count,
+// then repeated u32 line byte length plus UTF-8 bytes. Bounds-checked Reader.
+// Output: FSIM magic, u32 version, u32 payload bytes, u32 line count, then
+// fixed records (u32 kind, u32 flags, f64 X,Y,Z,F expressed as LE IEEE bits).
+pub fn decode_batch(d:[u8])->std.bytes.Bytes fails {Bad} {
+    let r=std.bytes.Reader.new(d)
+    let magic=r.take(4)??{fail .Invalid}
+    if magic!=b"FSIM"{fail .Invalid}
+    let version=r.u32_le()??{fail .Invalid};let bytes=(r.u32_le()??{fail .Invalid}).to_u64()
+    if version!=1||bytes!=r.remaining(){fail .Invalid}
+    let count=(r.u32_le()??{fail .Invalid}).to_u64()
+    if count>1000000||count>r.remaining()/4{fail .TooLarge}
+    let out=std.bytes.Bytes.with_capacity(16+count*40)
+    out.push_bytes(b"FSIM");out.push_u32_le(1);out.push_u32_le((4+count*40).to_u32());out.push_u32_le(count.to_u32())
+    for _ in 0..count{
+        let len=(r.u32_le()??{fail .Invalid}).to_u64();if len>100000{fail .TooLarge}
+        let line=r.take(len)??{fail .Invalid};let m=decode_line(line)
+        out.push_u32_le(m.kind);out.push_u32_le(m.flags)
+        for v in m.values {out.push_u64_le(v.to_bits())}
+    }
+    if r.remaining()!=0{fail .Invalid}
+    out
+}
+pub fn main()->u8 needs {std.sys.Stdio} {
+    try {let raw=std.sys.Stdio.read_all_bytes(64*1024*1024)?;let out=decode_batch(raw.view_of())?;std.sys.Stdio.write_out(out.view_of())?;0}
+    catch {std.sys.IoError{..}=>1,Bad.Invalid=>2,Bad.TooLarge=>3}
+}
