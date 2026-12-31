@@ -110,6 +110,13 @@ describe("web app API", () => {
     const job = await call("machine_run_gcode", { sessionId: s.sessionId, gcode: "G21 G90\nG0 X20 Y20\nG0 Z-1", wait: true });
     expect(job.result.ok).toBe(true);
     await call("machine_disconnect", { sessionId: s.sessionId });
+    for (const model of ["S62", "S63", "S64", "S103", "S104"]) {
+      const session = await call("machine_connect", {
+        driver: "lpkf", transport: { kind: "simulator", preset: "lpkf-" + model.toLowerCase() },
+      });
+      expect(session.model).toBe("LPKF ProtoMat " + model);
+      await call("machine_disconnect", { sessionId: session.sessionId });
+    }
     // Real hardware stays gated.
     await expect(call("machine_connect", { driver: "grbl", transport: { kind: "tcp", host: "127.0.0.1", port: 1 } })).rejects.toThrow();
   });

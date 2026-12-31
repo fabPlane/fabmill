@@ -1,25 +1,18 @@
-/**
- * SMCU2 (ProtoMat S62 / S100 / H60 / H100 / X60) — placeholder only. These controllers speak
- * framed packets over RS-232;
- * the frame layout is [U], so nothing is implemented. Any attempt to use it throws.
- */
-import { ToolError, type DriverFactory, type MachineDriver, type Transport } from "@fab-mill/core";
+import type { DriverFactory, Transport } from "@fab-mill/core";
+import { provisionalSmcu2Dialect } from "./dialect";
+import { LpkfDriver, type LpkfDriverOptions } from "./driver";
 
-export const SMCU2_NOT_IMPLEMENTED = "SMCU2 not implemented (framing unknown)";
-
-/** Always throws ToolError("unavailable"). */
-export function smcu2Placeholder(_transport?: Transport): never {
-  throw new ToolError("unavailable", SMCU2_NOT_IMPLEMENTED);
+export class LpkfSmcu2Driver extends LpkfDriver {
+  constructor(transport: Transport, options: LpkfDriverOptions = {}) {
+    super(transport, { ...options, dialect: provisionalSmcu2Dialect });
+  }
 }
 
-/** Registry entry so the family is discoverable; create() always throws. */
-export const lpkfSmcu2Driver: DriverFactory = {
+export const lpkfSmcu2Driver: DriverFactory<LpkfDriverOptions> = {
   id: "lpkf-smcu2",
-  name: "LPKF ProtoMat (SMCU2) — not implemented",
-  description: "Placeholder for S62/S100-class SMCU2 controllers; the framing is not yet known.",
+  name: "LPKF ProtoMat S62 (SMCU2)",
+  description: "Provisional ASCII HPGL line protocol for S62.",
   protocols: ["lpkf-smcu2"],
   provisional: true,
-  create(transport: Transport): MachineDriver {
-    return smcu2Placeholder(transport);
-  },
+  create: (transport, options) => new LpkfSmcu2Driver(transport, options),
 };

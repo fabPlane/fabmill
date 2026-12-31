@@ -21,7 +21,7 @@ PCB pipeline (Gerber + Excellon → CAM → G-code → simulator → SVG + summa
                [--depth 0.05] [--outline-tool 1.0] [--no-tabs] [--no-autolevel] [--png]
 
 Machine (default: built-in simulator; real hardware needs --allow-hardware):
-  fab-mill connect|status|home [--driver grbl|carvera|lpkf] [--sim <preset>] [--protocol <p>]
+  fab-mill connect|status|home [--driver grbl|carvera|lpkf|lpkf-smcu2] [--sim <preset>] [--protocol <p>]
                                 [--tcp host:port] [--serial <path> --baud 115200]
   fab-mill jog --x 10 --y 5 [--z -1] [--feed 1000] [--home] [...connection flags]
   fab-mill run <job.gcode|holes.drl> [--out <dir>] [--no-home] [...connection flags]
@@ -30,6 +30,8 @@ Bridge (HTTP + SSE + MCP for fabDesk / agents):
   fab-mill bridge [--port 4040] [--host 127.0.0.1] [--stdio]
 
 Other:
+  LPKF simulator presets infer the driver and model (--sim lpkf-s62|lpkf-s63|lpkf-s64|lpkf-s103|lpkf-s104).
+  Hardware: --model S62|S63|S64|S103|S104, --observed opts into numbered SMCU4.
   fab-mill sim run|repl|serve|presets ...    simulator CLI
   fab-mill presets | drivers`;
 
@@ -55,6 +57,8 @@ export async function main(argv: string[]): Promise<number> {
       "no-autolevel": { type: "boolean" },
       dialect: { type: "string" },
       png: { type: "boolean" },
+      model: { type: "string" },
+      observed: { type: "boolean" },
       driver: { type: "string" },
       sim: { type: "string" },
       protocol: { type: "string" },

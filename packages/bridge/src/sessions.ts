@@ -14,6 +14,7 @@ import {
   type Transport,
 } from "@fab-mill/core";
 import type { ConnectRequest, DriverEvent, MachineEvent, SessionInfo } from "@fab-mill/protocol";
+import { createSmcu4ObservedDialect, provisionalSmcu2Dialect } from "@fab-mill/driver-lpkf";
 import { createSimulator, getPreset, type Simulator, type SimProtocol } from "@fab-mill/simulator";
 import { createSerialTransport, createTcpTransport } from "@fab-mill/transport-serial";
 import type { MachineSession, SessionStore } from "./services";
@@ -123,7 +124,11 @@ export class SessionManager implements SessionStore {
     try {
       assertHardwareAllowed(transport, req.allowHardware);
       await transport.open();
-      driver = factory.create(transport, {});
+      const model = req.driver === "lpkf" && req.transport.kind === "simulator"
+        ? simulator?.machine.preset.lpkfModel : undefined;
+      driver = factory.create(transport, model ? {
+        model, dialect: model === "S62" ? provisionalSmcu2Dialect : createSmcu4ObservedDialect(model),
+      } : {});
       const entryRef: { entry: Entry | null } = { entry: null };
       cleanup.push(
         driver.onEvent((e) => {

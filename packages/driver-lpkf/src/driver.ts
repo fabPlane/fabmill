@@ -1,10 +1,4 @@
-/**
- * LpkfDriver: LPKF ProtoMat SMCU4-class machines (S43/S63/S103/...) over the PROVISIONAL SMCU4
- * dialect. Framing and CRC are confirmed [C]; command semantics, handshake, replies, status
- * word, spindle and tool change are inferred or placeholders and sit behind Smcu4Dialect.
- * G-code programs are translated to telegrams (./translate). The controller works in machine
- * coordinates; the work origin is kept host-side.
- */
+/** Provisional ProtoMat driver. The host owns the work origin. */
 import {
   BaseDriver,
   ToolError,
@@ -17,6 +11,7 @@ import {
   type RunOptions,
   type Transport,
 } from "@fab-mill/core";
+import { LPKF_MODELS, type LpkfModel } from "@fab-mill/protocol";
 import type { Capabilities, JobResult, MachineInfo, MachineStatus, OutputName, Travel, Vec3 } from "@fab-mill/protocol";
 import { LpkfPorts, WR, stepsToMm } from "./commands";
 import { provisionalSmcu4Dialect, type Smcu4Dialect, type Smcu4Reply, type Smcu4StatusBits } from "./dialect";
@@ -25,12 +20,7 @@ import { Smcu4Link } from "./link";
 import { SMCU4_MAX_PAYLOAD, joinPayload, packCommands } from "./telegram";
 import { GcodeTranslator, type TranslateStep } from "./translate";
 
-/** Known SMCU4 models: work area (mm) and spindle range. Values from public data sheets [I]. */
-export const LPKF_MODELS: Record<string, { travel: { x: number; y: number; z: number }; maxRpm: number; slots: number; maxFeed: number }> = {
-  S63: { travel: { x: 229, y: 305, z: 35 }, maxRpm: 60000, slots: 15, maxFeed: 9000 },
-  S103: { travel: { x: 229, y: 305, z: 35 }, maxRpm: 100000, slots: 15, maxFeed: 9000 },
-  S43: { travel: { x: 229, y: 305, z: 35 }, maxRpm: 40000, slots: 0, maxFeed: 9000 },
-};
+export { LPKF_MODELS, type LpkfModel };
 
 export interface LpkfDriverOptions {
   /** Model key from LPKF_MODELS (default "S63"). */
@@ -59,7 +49,8 @@ interface RawStatus {
 }
 
 export class LpkfDriver extends BaseDriver implements MachineDriver {
-  readonly id = "lpkf";
+  readonly id: string;
+  private readonly profile: typeof LPKF_MODELS[LpkfModel];
   readonly dialect: Smcu4Dialect;
   readonly link: Smcu4Link;
   private readonly opts: Required<Omit<LpkfDriverOptions, "travel" | "dialect">> & { travel: Travel | undefined };
@@ -70,7 +61,7 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   private connected = false;
   private spindleRpm = 0;
   private currentTool = 0;
-  private lastStatus: MachineStatus | null = null;
+  private lastPosition: Vec3 = { x: 0, y: 0, z: 0 };
   /** Every E<n> seen in any reply, in arrival order. */
   private readonly errorLog: number[] = [];
 
@@ -79,9 +70,36 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
     options: LpkfDriverOptions = {},
   ) {
     super();
-    this.dialect = options.dialect ?? provisionalSmcu4Dialect;
+    const dialect = options.dialect ?? provisionalSmcu4Dialect;
+    const model = (options.model ?? dialect.model ?? "S63").toUpperCase() as LpkfModel;
+    const profile = LPKF_MODELS[model];
+    if (!profile || (dialect.model && model !== dialect.model) ||
+        (profile.controller === "SMCU2") !== (dialect.mode === "ascii"))
+      throw new ToolError("invalid_args", `Incompatible LPKF model and dialect: ${model}, ${dialect.name}`);
+    if (options.travel && dialect.mode) {
+      const { x, y, z } = options.travel;
+      if (x.min < 0 || y.min < 0 || z.max > 0 ||
+          x.max > profile.travel.x || y.max > profile.travel.y || z.min < -profile.travel.z)
+        throw new ToolError("invalid_args", "Travel override exceeds model envelope");
+    }
+    this.profile = profile;
+    this.id = dialect.mode === "ascii" ? "lpkf-smcu2" : "lpkf";
+    // Both direct actions and dry-run G-code translation use these checks.
+    this.dialect = dialect.mode ? dialect : {
+      ...dialect,
+      spindle(rpm) {
+        if (!Number.isFinite(rpm) || rpm < 0 || rpm > profile.maxRpm)
+          throw new ToolError("invalid_args", `RPM outside 0..${profile.maxRpm}`);
+        return dialect.spindle(rpm);
+      },
+      toolChange(tool) {
+        if (!Number.isInteger(tool) || tool < 1 || tool > profile.slots)
+          throw new ToolError("invalid_args", `Expected tool slot 1..${profile.slots}`);
+        return dialect.toolChange(tool);
+      },
+    };
     this.opts = {
-      model: options.model ?? "S63",
+      model,
       travel: options.travel,
       stepsPerMm: options.stepsPerMm ?? 1000,
       keepAliveMs: options.keepAliveMs ?? 10_000,
@@ -91,6 +109,10 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
       resetOnConnect: options.resetOnConnect ?? false,
     };
     this.link = new Smcu4Link(transport, this.dialect, this.opts.ackTimeoutMs);
+    this.link.onUnsolicited((t) => {
+      if (t.flags === 0x80 && /^E-?\d+;$/.test(t.payload))
+        this.emit({ type: "message", level: "warn", text: `LPKF event ${t.payload}` });
+    });
   }
 
   /** Host-side work origin (machine coordinates of work zero). */
@@ -108,12 +130,19 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
     try {
       if (this.opts.resetOnConnect) await this.dialect.resetPulse(this.transport);
       throwIfAborted(opts.signal);
-      await this.exec(this.dialect.handshake());
+      await this.link.synchronize();
+      const replies = await this.exec(this.dialect.handshake());
+      if (this.dialect.mode === "numbered") {
+        const [status, id] = replies;
+        if (status?.kind !== "status") throw new ToolError("precondition", "Invalid OS handshake reply");
+        if (id?.kind !== "other" || id.text !== String(this.profile.rv21DeviceId))
+          throw new ToolError("precondition", `LPKF RV21 device ID mismatch, expected ${this.profile.rv21DeviceId}`);
+      }
       this.connected = true;
       this.machineInfo = {
         driver: this.id,
         model: `LPKF ProtoMat ${this.opts.model}`,
-        protocol: "lpkf-smcu4",
+        protocol: this.profile.protocol,
         capabilities: this.buildCapabilities(),
       };
       await this.status();
@@ -126,6 +155,8 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   }
 
   async disconnect(): Promise<void> {
+    this.stopTimers();
+    if (this.connected && this.transport.isOpen) await this.link.closeSession().catch(() => undefined);
     this.teardown();
     if (this.transport.isOpen) await this.transport.close();
   }
@@ -137,7 +168,7 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   }
 
   private buildCapabilities(): Capabilities {
-    const m = LPKF_MODELS[this.opts.model.toUpperCase()] ?? LPKF_MODELS.S63!;
+    const m = this.profile;
     const travel: Travel = this.opts.travel ?? {
       x: { min: 0, max: m.travel.x },
       y: { min: 0, max: m.travel.y },
@@ -153,20 +184,20 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
       hasSurfaceProbe: false,
       hasToolSetter: false,
       hasAutolevel: false,
-      hasCamera: false,
+      hasCamera: m.camera === true,
       hasVacuum: true,
       hasAirBlast: false,
       hasLight: false,
       spindle: { minRpm: 0, maxRpm: m.maxRpm },
       maxFeedMmMin: m.maxFeed,
-      flags: ["lpkf-smcu4", "provisional-dialect", "host-side-work-origin"],
+      flags: [m.protocol, "provisional-dialect", "host-side-work-origin"],
     };
   }
 
   private startTimers(): void {
     this.stopTimers();
     const unref = (t: unknown) => (t as { unref?: () => void }).unref?.();
-    if (this.opts.keepAliveMs > 0) {
+    if (!this.dialect.mode && this.opts.keepAliveMs > 0) {
       this.keepAliveTimer = setInterval(() => {
         if (!this.connected) return;
         this.exec([this.dialect.keepAlive()]).catch((e: unknown) =>
@@ -203,14 +234,16 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   // Telegram exchange
   // ---------------------------------------------------------------------------------------
 
-  /** Send commands (packed into ≤255-char payloads) and return all reply tokens. */
+  /** Only legacy SMCU4 supports batching commands into one payload. */
   private async send(commands: string[]): Promise<Smcu4Reply[]> {
     const tokens: Smcu4Reply[] = [];
-    for (const payload of packCommands(commands, SMCU4_MAX_PAYLOAD)) {
+    const payloads = this.dialect.mode ? commands.map((c) => joinPayload([c])) : packCommands(commands, SMCU4_MAX_PAYLOAD);
+    for (const payload of payloads) {
       const r = await this.link.request(payload);
       for (const t of r.tokens) {
         if (t.kind === "error") this.recordError(t.code);
         tokens.push(t);
+        if (t.kind === "error") return tokens;
       }
     }
     return tokens;
@@ -235,7 +268,10 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   // ---------------------------------------------------------------------------------------
 
   private async rawStatus(): Promise<RawStatus> {
-    const tokens = await this.send(this.dialect.statusQuery());
+    const tokens = await this.exec(this.dialect.statusQuery());
+    if (this.dialect.mode && (!tokens.some(t => t.kind === "status") ||
+        ![0, 1, 2].every(axis => tokens.some(t => t.kind === "position" && t.axis === axis))))
+      throw new ToolError("unavailable", "Incomplete LPKF status");
     let word = 0;
     const mpos: Vec3 = { x: 0, y: 0, z: 0 };
     const scale = { stepsPerMm: this.opts.stepsPerMm };
@@ -243,11 +279,13 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
       if (t.kind === "status") word = t.word;
       else if (t.kind === "position") {
         const v = stepsToMm(t.steps, scale);
-        if (t.axis === 1) mpos.x = v;
-        else if (t.axis === 2) mpos.y = v;
-        else if (t.axis === 3) mpos.z = v;
+        const axis = t.axis + (this.dialect.mode ? 1 : 0);
+        if (axis === 1) mpos.x = v;
+        else if (axis === 2) mpos.y = v;
+        else if (axis === 3) mpos.z = this.dialect.mode ? -v : v;
       }
     }
+    this.lastPosition = { ...mpos };
     return { bits: this.dialect.parseStatusWord(word), mpos };
   }
 
@@ -268,7 +306,6 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
       outputs: { vacuum: bits.vacuum },
       ...(bits.alarm ? { alarm: "controller reports an error/alarm state [U]" } : {}),
     };
-    this.lastStatus = status;
     this.emit({ type: "status", status });
     return status;
   }
@@ -293,6 +330,7 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   /** Raw SMCU4 payload (commands separated by ";"); returns the reply tokens as text. */
   async sendCommand(line: string): Promise<string[]> {
     this.assertConnected();
+    if (this.dialect.mode && /[\r\n]/.test(line)) throw new ToolError("invalid_args", "Expected a single command line");
     const cmds = line.split(";").map((c) => c.trim()).filter(Boolean);
     const tokens = await this.exec(cmds);
     return tokens.map((t) => {
@@ -364,7 +402,7 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   async setOutput(name: OutputName, on: boolean): Promise<void> {
     this.assertConnected();
     if (name !== "vacuum") throw new ToolError("unavailable", `LPKF has no "${name}" output`);
-    await this.exec([WR(LpkfPorts.VACUUM, on ? 1 : 0)]);
+    await this.exec([this.dialect.vacuum?.(on) ?? WR(LpkfPorts.VACUUM, on ? 1 : 0)]);
   }
 
   async feedHold(): Promise<void> {
@@ -384,9 +422,10 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   // Programs
   // ---------------------------------------------------------------------------------------
 
-  private translator(pos: Vec3): GcodeTranslator {
+  private translator(pos: Vec3, skipLimitCheck = false): GcodeTranslator {
     return new GcodeTranslator({
       dialect: this.dialect,
+      ...(!skipLimitCheck ? { travel: this.capabilities().travel } : {}),
       stepsPerMm: this.opts.stepsPerMm,
       origin: this.origin,
       pos,
@@ -399,7 +438,7 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
     this.assertConnected();
     const started = Date.now();
     // Pre-flight 1: every line must translate (unsupported codes fail before anything is sent).
-    const dry = this.translator(this.lastStatus?.mpos ?? { x: 0, y: 0, z: 0 });
+    const dry = this.translator(this.lastPosition, opts.skipLimitCheck);
     lines.forEach((l) => dry.translate(l));
     // Pre-flight 2: soft limits with the host-side origin as the work offset.
     if (!opts.skipLimitCheck) assertProgramWithinLimits(lines, this.capabilities().travel, { workOffset: this.origin });
@@ -424,7 +463,7 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
     let lastTranslator: GcodeTranslator | null = null;
     try {
       const { mpos } = await this.rawStatus();
-      const tr = this.translator(mpos);
+      const tr = this.translator(mpos, opts.skipLimitCheck);
       lastTranslator = tr;
       let batch: string[] = cmdsOf(tr.prelude());
       let batchLen = joinPayload(batch).length;

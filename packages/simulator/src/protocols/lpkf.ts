@@ -1,14 +1,5 @@
-/**
- * PROVISIONAL LPKF SMCU4 dialect (see STATUS.md). Only the telegram framing and
- * CRC are confirmed [C]; the command semantics below are our best inference [I] or pure
- * placeholders [U], kept here so driver-lpkf can be tested end to end. Everything marked
- * TODO(hardware-capture) must be replaced once a USB capture of a real SMCU4 exists.
- *
- * Telegram: "#" CRC(8 hex) F1(2 hex) F2(2 hex) FLAGS(2 hex) LEN(2 hex) PAYLOAD CR
- * CRC-32/ISO-HDLC over the ASCII text F1..PAYLOAD.
- * Units: integer motor steps (preset stepsPerMm, default 1000 = 1 µm/step) [I].
- * Coordinates are machine coordinates; work offsets are the host's job.
- */
+/** Provisional SMCU2 lines and dual-mode SMCU4 emulation. */
+import { LPKF_MODELS } from "@fab-mill/protocol";
 import { crc32IsoHdlc } from "@fab-mill/core";
 import type { SimulatorHost } from "../host";
 import type { MachineListener, VirtualMachine } from "../machine";
@@ -49,6 +40,10 @@ export const SMCU4_FLAGS = { ACK: 0x02, NAK_PROVISIONAL: 0x04 } as const;
 export const LPKF_PORTS = { OUT_BASE: 400, VACUUM: 403, IN_BASE: 410 } as const;
 
 export class LpkfSession extends ProtocolSession {
+  private observed = false;
+  private heartbeat?: ReturnType<typeof setInterval>;
+  private get ascii() { return this.machine.preset.lpkfModel === "S62"; }
+  private get series() { return this.ascii || this.observed; }
   private buf = "";
   private slot = 0;
   private headDown = false;
@@ -63,9 +58,20 @@ export class LpkfSession extends ProtocolSession {
   readonly received: Smcu4Telegram[] = [];
   keepAlives = 0;
 
-  constructor(machine: VirtualMachine, host: SimulatorHost, send: ByteSink) {
+  constructor(machine: VirtualMachine, host: SimulatorHost, send: ByteSink, heartbeatMs = 0) {
     super(machine, host, send);
+    if (heartbeatMs > 0 && !this.ascii)
+      this.heartbeat = setInterval(() => { if (this.observed) this.reply(0, 8, ""); }, heartbeatMs);
     this.cur = { x: machine.pos.x, y: machine.pos.y };
+  }
+
+  override dispose(): void {
+    clearInterval(this.heartbeat);
+    super.dispose();
+  }
+
+  emitEvent(code: number): void {
+    if (this.observed) this.reply(0, 0x80, `E${code};`);
   }
 
   protected listener(): MachineListener {
@@ -79,10 +85,14 @@ export class LpkfSession extends ProtocolSession {
   receive(data: Uint8Array): void {
     this.stats.bytesIn += data.length;
     for (const b of data) {
-      if (b === 0x0d) {
+      if (b === 0x0d || (this.ascii && (b === 10 || b === 59))) {
         const t = this.buf;
         this.buf = "";
-        if (t.length) this.telegram(t);
+        if (!t.trim()) continue;
+        if (this.ascii) {
+          this.stats.linesIn++;
+          this.send(this.result(t.trim()) + "\r\n");
+        } else this.telegram(t);
       } else if (b !== 0x0a) this.buf += String.fromCharCode(b);
     }
     this.kick();
@@ -91,6 +101,16 @@ export class LpkfSession extends ProtocolSession {
   private reply(f2: number, flags: number, payload: string): void {
     this.slot = (this.slot + 1) % 10;
     this.send(encodeSmcu4({ f1: this.slot, f2, flags, payload }));
+  }
+
+  private result(command: string): string {
+    try {
+      const result = this.command(command);
+      if (this.pendingErrors.length) return `E${this.pendingErrors.shift()};`;
+      return result ?? "E0;";
+    } catch {
+      return "E1;";
+    }
   }
 
   private telegram(text: string): void {
@@ -104,6 +124,30 @@ export class LpkfSession extends ProtocolSession {
     }
     this.received.push(t);
     this.stats.linesIn++;
+    if (!t.payload) {
+      if (t.flags === 4) {
+        this.observed = false;
+        this.reply(t.f1, 5, "");
+        return;
+      }
+      if (t.flags === 16 && t.f1 === 6) {
+        this.observed = true;
+        this.reply(6, 2, "");
+        return;
+      }
+      if (t.flags === 32) this.observed = false;
+      if (t.flags === 32 || t.flags === 2) return;
+    }
+    if (this.observed) {
+      const match = /^([0-9A-F]{2})([^;]+);$/.exec(t.payload);
+      if (!match || t.flags !== 0 || t.f1 > 9) {
+        this.stats.badFrames++;
+        return;
+      }
+      this.reply(t.f1, 2, "");
+      this.reply(t.f1, 0, match[1]! + this.result(match[2]!));
+      return;
+    }
     const out: string[] = [];
     for (const raw of t.payload.split(";")) {
       const cmd = raw.trim();
@@ -127,11 +171,13 @@ export class LpkfSession extends ProtocolSession {
 
   private mm(steps: string | undefined): number {
     const v = Number(steps);
-    if (!Number.isFinite(v)) throw new Error("bad number");
+    if (!steps || !Number.isFinite(v)) throw new Error("bad number");
     return v / this.steps();
   }
 
   private moveXY(x: number, y: number): void {
+    const { travel } = this.machine.preset;
+    if (x < 0 || x > travel.x || y < 0 || y > travel.y) throw new Error("XY travel");
     this.cur = { x, y };
     const mode = this.headDown ? `G1` : `G0`;
     this.submit(`G53 ${mode} X${x.toFixed(4)} Y${y.toFixed(4)}${this.headDown ? ` F${this.xyFeed.toFixed(1)}` : ""}`);
@@ -145,6 +191,12 @@ export class LpkfSession extends ProtocolSession {
     const args = m[2]!.length ? m[2]!.split(",").map((s) => s.trim()) : [];
     const mach = this.machine;
     switch (op) {
+      case "OI":
+        return "S62;";
+      case "!RV":
+        if (args[0] === "21" && mach.preset.lpkfModel && !this.ascii)
+          return `${LPKF_MODELS[mach.preset.lpkfModel].rv21DeviceId};`;
+        return null;
       case "IN":
         this.headDown = false;
         this.workZ = null;
@@ -162,12 +214,16 @@ export class LpkfSession extends ProtocolSession {
         if (s.outputs.vacuum) word |= 0x08;
         if (s.alarm) word |= 0x10;
         if (s.homed) word |= 0x20;
-        return `OS${word};`; // TODO(hardware-capture): real status word layout [U]
+        return `${this.observed ? "" : "OS"}${word};`; // TODO(hardware-capture): real status word layout [U]
       }
       case "!ON": {
         const axis = Number(args[0] ?? 1);
-        const p = mach.snapshot().mpos;
-        const v = axis === 1 ? p.x : axis === 2 ? p.y : p.z;
+        const snapshot = mach.snapshot();
+        const p = snapshot.mpos;
+        if (snapshot.state === "Idle") this.cur = { x: p.x, y: p.y };
+        if (this.series && ![0, 1, 2].includes(axis)) throw new Error("axis");
+        const v = this.series ? [p.x, p.y, -p.z][axis]! : axis === 1 ? p.x : axis === 2 ? p.y : p.z;
+        if (this.observed) return `${Math.round(v * this.steps())};`;
         return `ON${axis},${Math.round(v * this.steps())};`;
       }
       case "PA":
@@ -182,19 +238,30 @@ export class LpkfSession extends ProtocolSession {
         return null;
       case "PU":
         this.headDown = false;
+        if (this.series && this.workZ !== null) this.freeZ = this.workZ;
         this.submit(`G53 G0 Z${this.freeZ.toFixed(4)}`);
         return null;
-      case "!ZA":
-        this.workZ = this.mm(args[0]);
+      case "!ZA": {
+        const z = this.mm(args[0]) * (this.series ? -1 : 1);
+        if (z > 0 || z < -mach.preset.travel.z) throw new Error("Z travel");
+        this.workZ = z;
+        if (this.series) return null;
         if (this.headDown) this.submit(`G53 G1 Z${this.workZ.toFixed(4)} F${this.zFeed.toFixed(1)}`);
         return null;
-      case "!ZR":
-        this.workZ = (this.workZ ?? mach.pos.z) + this.mm(args[0]);
+      }
+      case "!ZR": {
+        const z = (this.workZ ?? mach.pos.z) + this.mm(args[0]) * (this.series ? -1 : 1);
+        if (z > 0 || z < -mach.preset.travel.z) throw new Error("Z travel");
+        this.workZ = z;
         if (this.headDown) this.submit(`G53 G1 Z${this.workZ.toFixed(4)} F${this.zFeed.toFixed(1)}`);
         return null;
-      case "!ZP": // free-drive (park) height [I]
-        this.freeZ = this.mm(args[0]);
+      }
+      case "!ZP": {
+        const z = this.mm(args[0]);
+        if (this.series || z > 0 || z < -mach.preset.travel.z) throw new Error("Z travel");
+        this.freeZ = z;
         return null;
+      }
       case "VS":
         this.xyFeed = (Number(args[0]) * 60) / 1000; // µm/s → mm/min [I]
         return null;
@@ -213,7 +280,6 @@ export class LpkfSession extends ProtocolSession {
       case "!TM":
       case "!CM":
       case "IW":
-      case "!RV":
       case "!WV":
       case "!RC":
       case "!WC":
@@ -222,30 +288,45 @@ export class LpkfSession extends ProtocolSession {
         const port = Number(args[0]);
         const value = Number(args[1] ?? 0);
         this.ports.set(port, value);
-        if (port === LPKF_PORTS.VACUUM) this.submit(value ? "M801" : "M802");
+        if (port === LPKF_PORTS.VACUUM || (port === 0 && args[2] === "8")) this.submit(value ? "M801" : "M802");
         return null;
       }
       case "!RD": {
         const port = Number(args[0]);
         return `RD${port},${this.ports.get(port) ?? 0};`;
       }
+      case "!RM": {
+        const rpm = Number(args[0]) * 1000;
+        if (!Number.isInteger(rpm / 1000) || rpm < 0 || rpm > mach.preset.spindle.maxRpm) throw new Error("RPM");
+        this.submit(rpm ? `M3 S${rpm}` : "M5");
+        return null;
+      }
       case "!SS": // TODO(hardware-capture): spindle speed command unknown [U]; value = rpm × 1000 [C scaling]
+        if (!(Number(args[0]) >= 0 && Number(args[0]) <= mach.preset.spindle.maxRpm * 1000)) throw new Error("RPM");
         this.rpm = Number(args[0]) / 1000;
         return null;
       case "!EM": // TODO(hardware-capture): spindle on/off assumed !EM [I]
         this.submit(Number(args[0]) ? `M3 S${Math.round(this.rpm)}` : "M5");
         return null;
+      case "!TL":
       case "!TC": {
+        if (op === "!TL" || this.series) {
+          const n = Number(args[0]);
+          if (!Number.isInteger(n) || n < 1 || n > mach.preset.atc.slots.length) throw new Error("slot");
+          this.headDown = false;
+          this.workZ = null;
+          this.submit(`M6 T${n}`);
+          return null;
+        }
         const t = mach.preset.toolSetter;
         this.headDown = false;
         this.submit(`G53 G0 Z${this.freeZ.toFixed(4)}`);
         this.submit(`G53 G0 X${t.x.toFixed(4)} Y${(t.y - 10).toFixed(4)}`);
         return null;
       }
-      case "!TL": // TODO(hardware-capture): magazine tool change command unknown [U]
-        this.submit(`M6 T${Number(args[0])}`);
-        return null;
       case "!IS":
+        this.workZ = null;
+        this.headDown = false;
         this.submit("$H");
         this.cur = { x: mach.preset.home.x, y: mach.preset.home.y };
         return null;
@@ -263,9 +344,10 @@ export class LpkfSession extends ProtocolSession {
         return null;
       case "AA":
       case "AR": {
-        const cx = (op === "AR" ? 0 : 0) + this.mm(args[0]) + (op === "AR" ? this.cur.x : 0);
+        const cx = this.mm(args[0]) + (op === "AR" ? this.cur.x : 0);
         const cy = this.mm(args[1]) + (op === "AR" ? this.cur.y : 0);
         const ang = (Number(args[2]) * Math.PI) / 180;
+        if (!Number.isFinite(ang) || !ang || Math.abs(ang) > 2 * Math.PI) throw new Error("arc sweep");
         const r = Math.hypot(this.cur.x - cx, this.cur.y - cy);
         const th0 = Math.atan2(this.cur.y - cy, this.cur.x - cx);
         const ex = cx + r * Math.cos(th0 + ang);

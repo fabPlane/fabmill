@@ -3,7 +3,7 @@
  * Simulator CLI.
  *   bun run packages/simulator/src/cli.ts run <file.gcode> [--preset fabmill-v1] [--out dir]
  *   bun run packages/simulator/src/cli.ts repl [--preset ..] [--protocol grblhal|text]
- *   bun run packages/simulator/src/cli.ts serve [--port 2222] [--protocol text|makera|grbl|grblhal|lpkf]
+ *   bun run packages/simulator/src/cli.ts serve [--port 2222] [--protocol text|makera|grbl|grblhal|lpkf|lpkf-smcu2|lpkf-smcu4]
  *   bun run packages/simulator/src/cli.ts presets
  */
 import { mkdirSync } from "node:fs";
@@ -18,8 +18,8 @@ import { serveTcp } from "./tcp-server";
 
 const USAGE = `fab_mill simulator
   run <file.gcode> [--preset <id>] [--out <dir>]   simulate a job, write trace.svg + summary.json
-  repl [--preset <id>] [--protocol grblhal|grbl|text|lpkf]
-  serve [--port 2222] [--host 127.0.0.1] [--protocol text|makera|grbl|grblhal|lpkf] [--preset <id>]
+  repl [--preset <id>] [--protocol grblhal|grbl|text|lpkf|lpkf-smcu2|lpkf-smcu4]
+  serve [--port 2222] [--host 127.0.0.1] [--protocol text|makera|grbl|grblhal|lpkf|lpkf-smcu2|lpkf-smcu4] [--preset <id>]
   presets                                          list machine presets`;
 
 export async function main(argv: string[]): Promise<number> {

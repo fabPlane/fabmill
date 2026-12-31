@@ -173,7 +173,7 @@ Here is that trace, rendered by the same code:
 | `@fab-mill/transport-serial` | Virtual, TCP and serial transports (native serial is pluggable, see STATUS.md) |
 | `@fab-mill/driver-grbl` | Grbl 1.1 / grblHAL |
 | `@fab-mill/driver-carvera` | Makera Carvera (text + framed binary) |
-| `@fab-mill/driver-lpkf` | LPKF ProtoMat SMCU4 (provisional dialect) |
+| `@fab-mill/driver-lpkf` | LPKF ProtoMat S62, S63, S64, S103 and S104 ([provisional protocols](STATUS.md#lpkf-what-is-provisional)) |
 | `@fab-mill/cam` | Gerber/Excellon parsing, toolpaths, G85 slots, tool plan, clearance check, autolevel, G-code emission |
 | `@fab-mill/pipeline` | Board file detection (+ .zip), CAM → stock placement → simulation, shared by the CLI and web app |
 | `@fab-mill/bridge` | Local HTTP/SSE/MCP server |

@@ -1,3 +1,6 @@
+import { createVirtualPair } from "@fab-mill/core";
+import { Smcu4Link, createSmcu4ObservedDialect } from "../src";
+
 import { describe, expect, test } from "bun:test";
 import { classifyObservedReply, observedCommandId } from "../src/s63-observed";
 import { decodeTelegram, encodeTelegram, TelegramStreamDecoder, type Smcu4Telegram } from "../src/telegram";
@@ -50,4 +53,37 @@ describe("observed S63 host exchange (offline)", () => {
     ]);
     expect(decodeTelegram(b.replace("FF0;", "FF1;"))).toMatchObject({ ok: false, error: "crc" });
   });
+});
+
+test("live link requires matching ACK and completion across unsolicited traffic", async () => {
+  const [host, peer] = createVirtualPair();
+  const link = new Smcu4Link(host, createSmcu4ObservedDialect("S63"), 200);
+  link.start();
+  const events: string[] = [];
+  link.onUnsolicited(t => { if (t.flags === 128) events.push(t.payload); });
+  const reply = (flags: number, payload = "", f2 = 0) =>
+    peer.write(encodeTelegram({ f1: 1, f2, flags, payload }));
+  try {
+    let done = false;
+    const pending = link.request("OS;").then(r => { done = true; return r; });
+    await reply(0, "011;");
+    await reply(2, "", 7);
+    await reply(0, "012;");
+    await reply(2);
+    await reply(0x48);
+    expect(link.lastHeartbeatAt).toBeNull();
+    await reply(8);
+    await reply(128, "E9;");
+    await reply(0, "FF1;");
+    await Bun.sleep(1);
+    expect(done).toBe(false);
+    expect(events).toEqual(["E9;"]);
+    expect(link.lastHeartbeatAt).toBeGreaterThan(0);
+    await reply(0, "013;");
+    expect((await pending).tokens).toEqual([{ kind: "status", word: 3 }]);
+  } finally {
+    link.stop();
+    await host.close();
+    await peer.close();
+  }
 });

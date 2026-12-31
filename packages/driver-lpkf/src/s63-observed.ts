@@ -1,6 +1,4 @@
-/** Offline correlation of the CircuitPro PM 2.3 host exchange observed against an
- * emulated S63. This is deliberately not wired into LpkfDriver or a Transport.
- * Real controller replies and watchdog behaviour remain unverified. */
+/** Numbered reply correlation shared by offline replay and the opt-in link. */
 import type { Smcu4Telegram } from "./telegram";
 
 export type ObservedReply =

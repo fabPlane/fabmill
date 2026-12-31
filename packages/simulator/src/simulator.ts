@@ -12,11 +12,12 @@ import { GrblSession, type GrblFlavor } from "./protocols/grbl";
 import { LpkfSession } from "./protocols/lpkf";
 import type { ByteSink, ProtocolSession } from "./protocols/session";
 
-export type SimProtocol = "grbl" | "grblhal" | "text" | "makera" | "lpkf";
-export const SIM_PROTOCOLS: SimProtocol[] = ["grbl", "grblhal", "text", "makera", "lpkf"];
+export type SimProtocol = "grbl" | "grblhal" | "text" | "makera" | "lpkf" | "lpkf-smcu2" | "lpkf-smcu4";
+export const SIM_PROTOCOLS: SimProtocol[] = ["grbl", "grblhal", "text", "makera", "lpkf", "lpkf-smcu2", "lpkf-smcu4"];
 
 export interface SimulatorOptions extends MachineOptions {
   preset?: string | Preset;
+  heartbeatMs?: number;
   timeScale?: number;
   maxStepMs?: number;
   /** Makera mode: drop frames with a bad CRC (default true). */
@@ -55,7 +56,11 @@ export class Simulator {
         });
         break;
       case "lpkf":
-        s = new LpkfSession(this.machine, this.host, send);
+      case "lpkf-smcu4":
+      case "lpkf-smcu2":
+        if (protocol !== "lpkf" && (protocol === "lpkf-smcu2") !== (this.machine.preset.lpkfModel === "S62"))
+          throw new Error("LPKF protocol and preset mismatch");
+        s = new LpkfSession(this.machine, this.host, send, this.options.heartbeatMs);
         break;
     }
     this.sessions.add(s);
