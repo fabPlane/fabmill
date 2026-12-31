@@ -1,7 +1,7 @@
 /** Serializes transactions on one transport. Legacy SMCU4 completes on ACK,
  * numbered SMCU4 requires ACK then completion, SMCU2 expects one ASCII reply. */
 import { ToolError, type Transport } from "@fab-mill/core";
-import { classifyObservedReply } from "./s63-observed";
+import { classifySmcu4Reply } from "./smcu4";
 import type { Smcu4Dialect, Smcu4Reply } from "./dialect";
 import { readTimeoutError, smcu4Error } from "./errors";
 import { SMCU4_SLOTS, TelegramStreamDecoder, encodeTelegram, type Smcu4Telegram } from "./telegram";
@@ -25,6 +25,7 @@ export class Smcu4Link {
   lastHeartbeatAt: number | null = null;
   private commandId = 0;
   private line = "";
+  private asciiDesynced = false;
   private decoder = new TelegramStreamDecoder();
   private txSlot = 0;
   private rxSlot = 0;
@@ -38,9 +39,11 @@ export class Smcu4Link {
     readonly transport: Transport,
     readonly dialect: Smcu4Dialect,
     readonly timeoutMs = 2000,
+    readonly completionTimeoutMs = 3_600_000,
   ) {}
 
   start(): void {
+    this.asciiDesynced = false;
     if (this.off.length) return;
     this.off.push(this.transport.onData((c) => this.onData(c)));
     this.off.push(this.transport.onClose(() => this.fail(new ToolError("unavailable", "LPKF: transport closed"))));
@@ -100,9 +103,12 @@ export class Smcu4Link {
   sendRaw(text: string, f1: number, payload = "", flags = 0): Promise<LinkReply> {
     return new Promise<LinkReply>((resolve, reject) => {
       if (!this.transport.isOpen) return reject(new ToolError("unavailable", "LPKF: transport is closed"));
+      if (this.dialect.mode === "ascii" && this.asciiDesynced)
+        return reject(new ToolError("unavailable", "LPKF: ASCII link lost sync after a timeout; reconnect"));
       const timer = setTimeout(() => {
         if (this.inFlight?.f1 !== f1) return;
         this.stats.timeouts++;
+        if (this.dialect.mode === "ascii") this.asciiDesynced = true;
         this.settle(readTimeoutError(`no ack for "${payload.slice(0, 60)}"`));
       }, this.timeoutMs);
       this.inFlight = { f1, payload, flags, ackSeen: false, resolve, reject, timer };
@@ -121,7 +127,7 @@ export class Smcu4Link {
     if (this.dialect.mode === "ascii") {
       for (const byte of chunk) {
         if (byte === 13 || byte === 10 || byte === 59) {
-          if (this.line && this.inFlight) {
+          if (this.line && this.inFlight && !this.asciiDesynced) {
             this.stats.acks++;
             this.complete({ f1: 0, f2: 0, flags: 0, payload: this.line }, this.line);
           }
@@ -149,10 +155,16 @@ export class Smcu4Link {
             continue;
           }
         } else if (cur) {
-          const match = classifyObservedReply({ ...cur, f2: 0 }, t, cur.ackSeen);
+          const match = classifySmcu4Reply({ ...cur, f2: 0 }, t, cur.ackSeen);
           if (match.kind === "transport-ack") {
             cur.ackSeen = true;
             this.stats.acks++;
+            clearTimeout(cur.timer);
+            cur.timer = setTimeout(() => {
+              if (this.inFlight !== cur) return;
+              this.stats.timeouts++;
+              this.settle(readTimeoutError("no completion"));
+            }, this.completionTimeoutMs);
             continue;
           }
           if (match.kind === "completion") {

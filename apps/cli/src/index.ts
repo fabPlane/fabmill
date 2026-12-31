@@ -31,7 +31,7 @@ Bridge (HTTP + SSE + MCP for fabDesk / agents):
 
 Other:
   LPKF simulator presets infer the driver and model (--sim lpkf-s62|lpkf-s63|lpkf-s64|lpkf-s103|lpkf-s104).
-  Hardware: --model S62|S63|S64|S103|S104, --observed opts into numbered SMCU4.
+  Hardware: --model S62|S63|S64|S103|S104 is required. Numbered SMCU4 is the default.
   fab-mill sim run|repl|serve|presets ...    simulator CLI
   fab-mill presets | drivers`;
 
@@ -58,7 +58,6 @@ export async function main(argv: string[]): Promise<number> {
       dialect: { type: "string" },
       png: { type: "boolean" },
       model: { type: "string" },
-      observed: { type: "boolean" },
       driver: { type: "string" },
       sim: { type: "string" },
       protocol: { type: "string" },

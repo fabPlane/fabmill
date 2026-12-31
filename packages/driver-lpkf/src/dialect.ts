@@ -1,4 +1,4 @@
-/** Legacy SMCU4, opt-in numbered SMCU4 and provisional S62 line commands.
+/** Legacy SMCU4, default numbered SMCU4 and provisional S62 line commands.
  * All dialects retain provisional status until verified on physical hardware. */
 import { LPKF_MODELS, type LpkfModel } from "@fab-mill/protocol";
 import { ToolError, sleep, type Transport } from "@fab-mill/core";
@@ -72,17 +72,17 @@ export const provisionalSmcu4Dialect: Smcu4Dialect = {
   name: "smcu4-provisional",
   provisional: true,
 
-  // TODO(hardware-capture): real handshake unknown [I]; IN + keep-alive is our guess.
+  // TODO(hardware-verify): real handshake unknown [I]; IN + keep-alive is provisional — verify on hardware.
   handshake: () => [IN(), keepAlive(30000)],
   keepAlive: () => keepAlive(30000),
-  // TODO(hardware-capture): "!IS 0" = reference all axes is [I].
+  // TODO(hardware-verify): "!IS 0" = reference all axes is [I].
   home: () => [IS(0)],
-  // TODO(hardware-capture): speed command unknown [U] (value ×1000 is [C]); on/off via !EM is [I].
+  // TODO(hardware-verify): speed command unknown [U] (value ×1000 is [C]); on/off via !EM is [I].
   spindle: (rpm) => (rpm > 0 ? [`!SS ${Math.round(rpm * 1000)}`, "!EM1"] : ["!EM0"]),
-  // TODO(hardware-capture): !TC (tool-change position) is [I]; the magazine pick command !TL is [U].
+  // TODO(hardware-verify): !TC (tool-change position) is [I]; the magazine pick command !TL is [U].
   toolChange: (tool) => [TC(), `!TL ${Math.trunc(tool)}`],
   statusQuery: () => [OS(), readPosition(Axis.X), readPosition(Axis.Y), readPosition(Axis.Z)],
-  // TODO(hardware-capture): status word layout [U].
+  // TODO(hardware-verify): status word layout [U].
   parseStatusWord: (word) => {
     const b = PROVISIONAL_STATUS_BITS;
     return {
@@ -95,7 +95,7 @@ export const provisionalSmcu4Dialect: Smcu4Dialect = {
       raw: word,
     };
   },
-  // TODO(hardware-capture): reply token format [U] except E<n> [C].
+  // TODO(hardware-verify): reply token format [U] except E<n> [C].
   parseReply: (payload) =>
     splitPayload(payload).map((tok): Smcu4Reply => {
       let m = /^E(-?\d+)$/.exec(tok);
@@ -108,14 +108,14 @@ export const provisionalSmcu4Dialect: Smcu4Dialect = {
       if (m) return { kind: "port", port: Number(m[1]), value: Number(m[2]) };
       return { kind: "other", text: tok };
     }),
-  // TODO(hardware-capture): !ST / !GO / !RP / !CB meanings are [I].
+  // TODO(hardware-verify): !ST / !GO / !RP / !CB meanings are [I].
   feedHold: () => [ST()],
   resume: () => [GO(), RP()],
   abort: () => [ST(), CB()],
   unlock: () => [CB()],
-  // TODO(hardware-capture): ack = FLAGS 0x02 with F2 echoing our F1 is [I].
+  // TODO(hardware-verify): ack = FLAGS 0x02 with F2 echoing our F1 is [I].
   isAckFor: (reply, sentF1) => (reply.flags & Smcu4Flags.ACK) !== 0 && reply.f2 === sentF1,
-  // TODO(hardware-capture): there is no confirmed NAK; 0x04 is the simulator's invention [U].
+  // TODO(hardware-verify): there is no confirmed NAK; 0x04 is the simulator's invention [U].
   isNak: (reply) => (reply.flags & Smcu4Flags.NAK_PROVISIONAL) !== 0 && (reply.flags & Smcu4Flags.ACK) === 0,
   // Pulse one modem-control line 500 ms, then wait 3000 ms [C timing / I purpose].
   // Which line (DTR vs RTS) is [U]; we pulse DTR. No-op when the transport has no setSignals.
@@ -135,7 +135,7 @@ function seriesDialect(model: LpkfModel, mode: "numbered" | "ascii"): Smcu4Diale
   return {
     ...provisionalSmcu4Dialect,
     model, mode,
-    name: mode === "ascii" ? "smcu2-provisional" : "smcu4-observed",
+    name: mode === "ascii" ? "smcu2" : "smcu4",
     handshake: () => mode === "ascii" ? ["IN", "OS", "OI"] : ["OS", "!RV21"],
     keepAlive: () => "",
     home: () => ["!IS0"],
@@ -156,9 +156,9 @@ function seriesDialect(model: LpkfModel, mode: "numbered" | "ascii"): Smcu4Diale
 
 export const provisionalSmcu2Dialect = seriesDialect("S62", "ascii");
 
-export function createSmcu4ObservedDialect(model: string): Smcu4Dialect {
+export function createSmcu4Dialect(model: string): Smcu4Dialect {
   const key = model.toUpperCase() as LpkfModel;
   if (LPKF_MODELS[key]?.rv21DeviceId == null)
-    throw new ToolError("invalid_args", `No observed SMCU4 profile for ${model}`);
+    throw new ToolError("invalid_args", `No SMCU4 profile for ${model}`);
   return seriesDialect(key, "numbered");
 }

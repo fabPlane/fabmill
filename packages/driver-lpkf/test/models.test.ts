@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { createSimulator, LpkfSession } from "@fab-mill/simulator";
-import { LPKF_MODELS, LpkfDriver, LpkfSmcu2Driver, createSmcu4ObservedDialect } from "../src";
+import { LPKF_MODELS, LpkfDriver, LpkfSmcu2Driver, createSmcu4Dialect } from "../src";
 
 for (const [model, z, rpm, slots, id, vacuum, camera] of [
   ["S62", 35, 62000, 10, null, "optional", "optional"],
@@ -20,7 +20,7 @@ for (const [model, z, rpm, slots, id, vacuum, camera] of [
     const { transport, session } = sim.connect("lpkf");
     if (!(session instanceof LpkfSession)) throw new Error("wrong session");
     const driver = id === null ? new LpkfSmcu2Driver(transport)
-      : new LpkfDriver(transport, { dialect: createSmcu4ObservedDialect(model), keepAliveMs: 1 });
+      : new LpkfDriver(transport, { dialect: createSmcu4Dialect(model), keepAliveMs: 1 });
     try {
       const info = await driver.connect();
       expect(info.protocol).toBe(protocol);
@@ -89,7 +89,7 @@ for (const [model, z, rpm, slots, id, vacuum, camera] of [
 test("wrong RV21 device ID stops connection before motion", async () => {
   const sim = createSimulator({ preset: "lpkf-s103" });
   const { transport } = sim.connect("lpkf");
-  const driver = new LpkfDriver(transport, { dialect: createSmcu4ObservedDialect("S104") });
+  const driver = new LpkfDriver(transport, { dialect: createSmcu4Dialect("S104") });
   try {
     await expect(driver.connect()).rejects.toThrow(/RV21 device ID mismatch/);
     await expect(driver.home()).rejects.toThrow(/not connected/);

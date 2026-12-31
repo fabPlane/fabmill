@@ -1,4 +1,4 @@
-/** Provisional SMCU2 lines and dual-mode SMCU4 emulation. */
+/** Provisional SMCU2 lines and dual-mode SMCU4 simulation. */
 import { LPKF_MODELS } from "@fab-mill/protocol";
 import { crc32IsoHdlc } from "@fab-mill/core";
 import type { SimulatorHost } from "../host";
@@ -40,10 +40,10 @@ export const SMCU4_FLAGS = { ACK: 0x02, NAK_PROVISIONAL: 0x04 } as const;
 export const LPKF_PORTS = { OUT_BASE: 400, VACUUM: 403, IN_BASE: 410 } as const;
 
 export class LpkfSession extends ProtocolSession {
-  private observed = false;
+  private numbered = false;
   private heartbeat?: ReturnType<typeof setInterval>;
   private get ascii() { return this.machine.preset.lpkfModel === "S62"; }
-  private get series() { return this.ascii || this.observed; }
+  private get series() { return this.ascii || this.numbered; }
   private buf = "";
   private slot = 0;
   private headDown = false;
@@ -61,7 +61,7 @@ export class LpkfSession extends ProtocolSession {
   constructor(machine: VirtualMachine, host: SimulatorHost, send: ByteSink, heartbeatMs = 0) {
     super(machine, host, send);
     if (heartbeatMs > 0 && !this.ascii)
-      this.heartbeat = setInterval(() => { if (this.observed) this.reply(0, 8, ""); }, heartbeatMs);
+      this.heartbeat = setInterval(() => { if (this.numbered) this.reply(0, 8, ""); }, heartbeatMs);
     this.cur = { x: machine.pos.x, y: machine.pos.y };
   }
 
@@ -71,7 +71,7 @@ export class LpkfSession extends ProtocolSession {
   }
 
   emitEvent(code: number): void {
-    if (this.observed) this.reply(0, 0x80, `E${code};`);
+    if (this.numbered) this.reply(0, 0x80, `E${code};`);
   }
 
   protected listener(): MachineListener {
@@ -118,7 +118,7 @@ export class LpkfSession extends ProtocolSession {
     if ("error" in t) {
       if (t.error === "crc") this.stats.badCrc++;
       else this.stats.badFrames++;
-      // TODO(hardware-capture): real NAK behaviour unknown; provisional NAK flag + E-2 (crc) / E-1.
+      // TODO(hardware-verify): real NAK behaviour unknown; provisional NAK flag + E-2 (crc) / E-1.
       this.reply(0, SMCU4_FLAGS.NAK_PROVISIONAL, t.error === "crc" ? "E-2;" : "E-1;");
       return;
     }
@@ -126,19 +126,19 @@ export class LpkfSession extends ProtocolSession {
     this.stats.linesIn++;
     if (!t.payload) {
       if (t.flags === 4) {
-        this.observed = false;
+        this.numbered = false;
         this.reply(t.f1, 5, "");
         return;
       }
       if (t.flags === 16 && t.f1 === 6) {
-        this.observed = true;
+        this.numbered = true;
         this.reply(6, 2, "");
         return;
       }
-      if (t.flags === 32) this.observed = false;
+      if (t.flags === 32) this.numbered = false;
       if (t.flags === 32 || t.flags === 2) return;
     }
-    if (this.observed) {
+    if (this.numbered) {
       const match = /^([0-9A-F]{2})([^;]+);$/.exec(t.payload);
       if (!match || t.flags !== 0 || t.f1 > 9) {
         this.stats.badFrames++;
@@ -214,7 +214,7 @@ export class LpkfSession extends ProtocolSession {
         if (s.outputs.vacuum) word |= 0x08;
         if (s.alarm) word |= 0x10;
         if (s.homed) word |= 0x20;
-        return `${this.observed ? "" : "OS"}${word};`; // TODO(hardware-capture): real status word layout [U]
+        return `${this.numbered ? "" : "OS"}${word};`; // TODO(hardware-verify): real status word layout [U]
       }
       case "!ON": {
         const axis = Number(args[0] ?? 1);
@@ -223,7 +223,7 @@ export class LpkfSession extends ProtocolSession {
         if (snapshot.state === "Idle") this.cur = { x: p.x, y: p.y };
         if (this.series && ![0, 1, 2].includes(axis)) throw new Error("axis");
         const v = this.series ? [p.x, p.y, -p.z][axis]! : axis === 1 ? p.x : axis === 2 ? p.y : p.z;
-        if (this.observed) return `${Math.round(v * this.steps())};`;
+        if (this.numbered) return `${Math.round(v * this.steps())};`;
         return `ON${axis},${Math.round(v * this.steps())};`;
       }
       case "PA":
@@ -301,11 +301,11 @@ export class LpkfSession extends ProtocolSession {
         this.submit(rpm ? `M3 S${rpm}` : "M5");
         return null;
       }
-      case "!SS": // TODO(hardware-capture): spindle speed command unknown [U]; value = rpm × 1000 [C scaling]
+      case "!SS": // TODO(hardware-verify): spindle speed command unknown [U]; value = rpm × 1000 [C scaling]
         if (!(Number(args[0]) >= 0 && Number(args[0]) <= mach.preset.spindle.maxRpm * 1000)) throw new Error("RPM");
         this.rpm = Number(args[0]) / 1000;
         return null;
-      case "!EM": // TODO(hardware-capture): spindle on/off assumed !EM [I]
+      case "!EM": // TODO(hardware-verify): spindle on/off assumed !EM [I]
         this.submit(Number(args[0]) ? `M3 S${Math.round(this.rpm)}` : "M5");
         return null;
       case "!TL":

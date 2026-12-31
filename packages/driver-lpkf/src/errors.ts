@@ -2,7 +2,7 @@
  * SMCU4 error replies: the token `E<n>;` (signed short) is [C]; the number → text
  * mapping is mostly [U]. The partial table below mixes the one confirmed host-side code (173,
  * read timeout) with provisional numbers used by packages/simulator. Each entry carries
- * its confidence label. TODO(hardware-capture): fill from a USB capture.
+ * its confidence label. TODO(hardware-verify): complete the table on hardware.
  */
 import { ToolError } from "@fab-mill/core";
 import type { ToolErrorCode } from "@fab-mill/protocol";

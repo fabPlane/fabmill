@@ -333,7 +333,7 @@ export class GcodeTranslator {
       const turn = 2 * Math.PI;
       for (let k = 0; k < 4; k++) {
         const angle = k * Math.PI / 2;
-        const distance = ((cw ? th0 - angle : angle - th0) + turn) % turn;
+        const distance = (((cw ? th0 - angle : angle - th0) % turn) + turn) % turn;
         if (distance <= Math.abs(sweep) + EPS)
           assertPointWithinTravel({ x: cx + radius * Math.cos(angle), y: cy + radius * Math.sin(angle) }, this.travel);
       }

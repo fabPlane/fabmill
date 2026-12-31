@@ -18,7 +18,7 @@ export interface Smcu4Telegram {
 /**
  * FLAGS bits. ACK is [I]; the others appear on empty control telegrams and their meaning is
  * [U]. NAK_PROVISIONAL is what packages/simulator answers to a bad telegram — invented, not
- * observed. TODO(hardware-capture): label these from a USB capture.
+ * provisional. TODO(hardware-verify): confirm these flag meanings on hardware.
  */
 export const Smcu4Flags = {
   /** 0x02: acknowledgment [I]. */

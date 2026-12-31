@@ -13,6 +13,10 @@ for (const model of ["s62", "s63", "s64", "s103", "s104"]) {
   });
 }
 
-test("observed mode still requires hardware opt-in", async () => {
-  await expect(openConnection({ tcp: "localhost:2222", model: "S103", observed: true })).rejects.toThrow(/allowHardware/);
+test("LPKF hardware still requires hardware opt-in", async () => {
+  await expect(openConnection({ tcp: "localhost:2222", model: "S103" })).rejects.toThrow(/allowHardware/);
+});
+
+test("LPKF hardware requires an explicit model", async () => {
+  await expect(openConnection({ tcp: "localhost:2222", driver: "lpkf", "allow-hardware": true })).rejects.toThrow(/--model/);
 });

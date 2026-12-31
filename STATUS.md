@@ -1,7 +1,7 @@
 # fab_mill — implementation status
 
 What is real, what is a stub, and what is provisional. Confidence labels for the
-LPKF dialect: **[C]** confirmed, **[I]** inferred, **[U]** unknown / needs a capture.
+LPKF dialect: **[C]** confirmed, **[I]** inferred, **[U]** unknown / provisional — verify on hardware.
 "Real" means implemented and tested against the simulator. It does **not** mean verified on physical hardware: no
 part of this repo has talked to a real machine yet.
 
@@ -11,13 +11,13 @@ part of this repo has talked to a real machine yet.
 |---|---|---|---|
 | `@fab-mill/protocol` | zod/v4 schemas (machine, job, events, bridge, errors) | **real** | Shared by every package. |
 | `@fab-mill/core` | MachineDriver / Transport contracts, ToolError, units, CRCs, defineTool + ToolRegistry, JobRunner, EventBus, driver registry | **real** | CRC-16/XMODEM and CRC-32/ISO-HDLC are checked against the standard `"123456789"` check values. |
-| | Safety: pre-flight soft-limit check, point checks, hardware opt-in | **real** | Static analysis of G90/G91, G20/G21, G53, G10 L2 and arcs. After G10 L20 or probing an axis is marked "unknown" and not checked. |
+| | Safety: pre-flight soft-limit check, point checks, hardware opt-in | **real** | Checks G90/G91, G20/G21, G53, G10 L2 and arcs. After G10 L20 or probing an axis is marked "unknown" and not checked. |
 | `@fab-mill/simulator` | Trapezoidal kinematics (2 ms tick, junction-deviation look-ahead), G0–G3 (I/J/K and R, helical Z), G4, G17–G19, G20/G21, G90/G91, G53, G54–G59, G10 L2/L20, G92, G28/G30, `$H`/G28.2, soft and hard limits, alarms | **real** | Rates, accelerations and spindle ramps in the presets are **estimates** (each preset lists its estimated fields). |
 | | Spindle M3/M4/M5 with ramp (M3 waits for spin-up), overrides (M220/M223, Grbl 0x90–0x9D), aux outputs (M7/M8/M9, Carvera M801/M802, M821/M822, M851/M852) | **real** | |
 | | ATC: M6 T (drop, pick, tool-setter calibration), G43/G43.1/G49, M490.1/M490.2 collet, M491, M493.2 | **real** | The rack, setter and tool lengths are simulated values. The real Carvera ATC script differs in detail. |
 | | Warped 1.6 mm board (0.08 mm peak-to-peak), G38.2–G38.5 (+ Makera G38.6), G32 bilinear autolevel, M370/M374/M375 | **real** | The G32 parameter form `X Y A B I J H F` is our own, modelled on Carvera's M495 A/B/I/J/H. |
 | | Text (Carvera/Smoothie), Grbl/grblHAL, Makera binary framing | **real** | Status line formats follow the Carvera status line and Grbl 1.1. Makera file upload (0xB0–0xB6) is **not** simulated; see below. |
-| | LPKF SMCU4 dialect | **provisional** | Framing and CRC are [C]. The numbered S-series dialect is opt-in on hardware. |
+| | LPKF SMCU4 dialect | **provisional** | Framing and CRC are [C]. The numbered S-series dialect is the default for SMCU4 models. |
 | | Transports: VirtualTransport pair, TCP server (default port 2222), stdin REPL | **real** | |
 | | Trace recorder, SVG render, summary.json, accelerated clock | **real** | A 14-minute job simulates in about 0.2–0.6 s. |
 | `@fab-mill/cam` | RS-274X parser: FS, MO, AD (C/R/O/P), AM macros (primitives 0/1/4/5/7/20/21, expressions, variables), G01/G02/G03, G74/G75, G36/G37, D01/D02/D03, LP polarity, SR step-repeat | **real** | Not supported (each gives a warning): LM/LR/LS transforms, AB block apertures, moiré primitive 6, IPNEG, incremental coordinates. |
@@ -83,7 +83,7 @@ whole thousands of RPM and masked vacuum writes. Status bits, Z setup arguments,
 tool selection and physical operation remain unverified. Programs must supply a
 suitable work origin and tool offsets. Probing and autolevelling are unsupported.
 Hardware requires `--allow-hardware`. Select `--driver lpkf-smcu2` for S62 or
-`--driver lpkf --model S103 --observed` for the numbered dialect on S103.
+`--driver lpkf --model S103 ` for the numbered dialect on S103.
 
 ### Legacy provisional SMCU4 defaults
 
@@ -94,19 +94,19 @@ Hardware requires `--allow-hardware`. Select `--driver lpkf-smcu2` for S62 or
 | F1/F2 slots 0–9, FLAGS 0x02 = ack | [I] | Implemented. Other flag bits are [U]. The simulator answers a bad CRC with FLAGS 0x04 + `E-2;` (our placeholder). |
 | Payload commands separated by `;` | [C] | Implemented. |
 | Keep-alive `!KA30000;` | [C] string, [I] meaning | Sent on a timer. |
-| Handshake (`IN;` …) | [I]/[U] | `TODO(hardware-capture)`: provisional `IN;` + `!KA30000;`. |
-| Reply format, status word `OS` | [U] | `TODO(hardware-capture)`: provisional `OS<bits>;` (busy/head-down/spindle/vacuum/alarm/homed). |
+| Handshake (`IN;` …) | [I]/[U] | `TODO(hardware-verify)`: provisional `IN;` + `!KA30000;`. |
+| Reply format, status word `OS` | [U] | `TODO(hardware-verify)`: provisional `OS<bits>;` (busy/head-down/spindle/vacuum/alarm/homed). |
 | Positions `!ON axis` | [I] | Provisional `ON<axis>,<steps>;`. |
 | Units: steps per mm, speeds µm/s | [I] | 1000 steps/mm by default (configurable); `VS` in µm/s. |
 | Vacuum = OUT_3 (`!WR 403,v`) | [C] | Implemented and tested end to end. |
-| Spindle on/off and speed | [I] `!EM`, scaling ×1000 [C], command [U] | `TODO(hardware-capture)`: provisional `!SS <rpm×1000>;` + `!EM1;`/`!EM0;`. |
-| Tool change | [U] | `TODO(hardware-capture)`: provisional `!TC;` + `!TL <n>;`. |
+| Spindle on/off and speed | [I] `!EM`, scaling ×1000 [C], command [U] | `TODO(hardware-verify)`: provisional `!SS <rpm×1000>;` + `!EM1;`/`!EM0;`. |
+| Tool change | [U] | `TODO(hardware-verify)`: provisional `!TC;` + `!TL <n>;`. |
 | Reset pulse (modem line 500 ms, wait 3000 ms) | [C] timing, [I] purpose | Documented only; needs a transport with `setSignals`. |
 | Error code table `E<n>;` | [U] | Partial table; unknown codes are passed through. |
 | G-code subset | n/a | G0/G1 (with Z mapped to `!ZP`/`PU` and `!ZA`/`PD`), G4, G10, G20/21, G90/91, M3/M5, M6, M7–M9 (vacuum). G38 probing, G32, G28/G30, G92 and G55+ are rejected before anything is sent, so the CAM drill job's surface probe has to be left out for LPKF. |
 
 
-### Needs an LPKF USB capture
+### Still needs hardware verification
 
 1. Connect and handshake: first telegrams, the real `IN` reply, and any version/identification query.
 2. 60 s idle: real keep-alive cadence, and whether the machine also sends keep-alives.

@@ -4,7 +4,7 @@
  * joinPayload / packCommands from ./telegram to build payloads.
  * Units: integer motor steps (default 1000 steps/mm = 1 µm/step) [I]; speeds in µm/s [I].
  * Axis numbers follow !ON: 1 = X, 2 = Y, 3 = Z [I].
- * TODO(hardware-capture): whether a space separates "!XX" from its arguments is unverified; the
+ * TODO(hardware-verify): whether a space separates "!XX" from its arguments is unverified; the
  * simulator accepts both.
  */
 
@@ -69,7 +69,7 @@ export const ZP = (z: number, axis: AxisNumber = Axis.Z) => cmd("!ZP", z, axis);
 export const IS = (axis: number) => cmd("!IS", axis);
 /** Soft range [I]. */
 export const SR = (min: number, max: number, axis: AxisNumber) => cmd("!SR", min, max, axis);
-/** Resolution (nm/step per the emulator) [I]. */
+/** Resolution (nm/step) [I]. */
 export const RS = (r: number, axis: AxisNumber) => cmd("!RS", r, axis);
 
 // ---- I/O ----

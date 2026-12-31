@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { ToolError } from "@fab-mill/core";
 import { createSimulator, type LpkfSession } from "@fab-mill/simulator";
-import { LpkfDriver, encodeTelegram, lpkfDriver } from "../src/index";
+import { LpkfDriver, encodeTelegram, lpkfDriver, provisionalSmcu4Dialect } from "../src/index";
 
 /** lpkf-s63 preset: board top at machine Z -28.4; T4 (0.8 mm drill) is 3.105 mm longer than the reference tool. */
 const ORIGIN = "G10 L2 P1 X50 Y80 Z-25.295";
@@ -39,7 +39,7 @@ const JOB = [
 function setup(opts: Record<string, number> = {}) {
   const sim = createSimulator({ preset: "lpkf-s63" });
   const { transport, session } = sim.connect("lpkf");
-  const driver = lpkfDriver.create(transport, { pollIntervalMs: 0, ...opts }) as LpkfDriver;
+  const driver = lpkfDriver.create(transport, { pollIntervalMs: 0, dialect: provisionalSmcu4Dialect, ...opts }) as LpkfDriver;
   return { sim, transport, session: session as LpkfSession, driver };
 }
 

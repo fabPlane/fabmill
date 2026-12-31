@@ -14,7 +14,7 @@ import {
 import { LPKF_MODELS, type LpkfModel } from "@fab-mill/protocol";
 import type { Capabilities, JobResult, MachineInfo, MachineStatus, OutputName, Travel, Vec3 } from "@fab-mill/protocol";
 import { LpkfPorts, WR, stepsToMm } from "./commands";
-import { provisionalSmcu4Dialect, type Smcu4Dialect, type Smcu4Reply, type Smcu4StatusBits } from "./dialect";
+import { createSmcu4Dialect, provisionalSmcu2Dialect, provisionalSmcu4Dialect, type Smcu4Dialect, type Smcu4Reply, type Smcu4StatusBits } from "./dialect";
 import { smcu4Error, smcu4ErrorText } from "./errors";
 import { Smcu4Link } from "./link";
 import { SMCU4_MAX_PAYLOAD, joinPayload, packCommands } from "./telegram";
@@ -39,8 +39,12 @@ export interface LpkfDriverOptions {
   idleTimeoutMs?: number;
   /** Pulse the reset line on connect (no-op without setSignals). Default false. */
   resetOnConnect?: boolean;
-  /** Dialect implementation (default provisionalSmcu4Dialect). */
+  /** Dialect implementation. Default is numbered SMCU4, or SMCU2 for the S62. */
   dialect?: Smcu4Dialect;
+  /** Deadline for the numbered completion after the transport ACK (default idleTimeoutMs). */
+  completionTimeoutMs?: number;
+  /** Heartbeat loss window in ms after a heartbeat has been seen (default 30000; 0 disables). */
+  heartbeatTimeoutMs?: number;
 }
 
 interface RawStatus {
@@ -64,15 +68,21 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   private lastPosition: Vec3 = { x: 0, y: 0, z: 0 };
   /** Every E<n> seen in any reply, in arrival order. */
   private readonly errorLog: number[] = [];
+  /** Unrecognised machine event payload, if one arrived. */
+  private machineEvent: string | null = null;
 
   constructor(
     readonly transport: Transport,
     options: LpkfDriverOptions = {},
   ) {
     super();
-    const dialect = options.dialect ?? provisionalSmcu4Dialect;
-    const model = (options.model ?? dialect.model ?? "S63").toUpperCase() as LpkfModel;
+    const model = (options.model ?? options.dialect?.model ?? "S63").toUpperCase() as LpkfModel;
     const profile = LPKF_MODELS[model];
+    const dialect = options.dialect ?? (
+      profile?.controller === "SMCU2" ? provisionalSmcu2Dialect
+        : profile?.rv21DeviceId != null ? createSmcu4Dialect(model)
+        : provisionalSmcu4Dialect
+    );
     if (!profile || (dialect.model && model !== dialect.model) ||
         (profile.controller === "SMCU2") !== (dialect.mode === "ascii"))
       throw new ToolError("invalid_args", `Incompatible LPKF model and dialect: ${model}, ${dialect.name}`);
@@ -107,11 +117,16 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
       ackTimeoutMs: options.ackTimeoutMs ?? 2000,
       idleTimeoutMs: options.idleTimeoutMs ?? 3_600_000,
       resetOnConnect: options.resetOnConnect ?? false,
+      completionTimeoutMs: options.completionTimeoutMs ?? (options.idleTimeoutMs ?? 3_600_000),
+      heartbeatTimeoutMs: options.heartbeatTimeoutMs ?? 30_000,
     };
-    this.link = new Smcu4Link(transport, this.dialect, this.opts.ackTimeoutMs);
-    this.link.onUnsolicited((t) => {
-      if (t.flags === 0x80 && /^E-?\d+;$/.test(t.payload))
-        this.emit({ type: "message", level: "warn", text: `LPKF event ${t.payload}` });
+    this.link = new Smcu4Link(transport, this.dialect, this.opts.ackTimeoutMs, this.opts.completionTimeoutMs);
+    this.link.onUnsolicited((frame) => {
+      if (frame.flags === 0x80 && /^E-?\d+;$/.test(frame.payload)) {
+        this.machineEvent = frame.payload;
+        this.emit({ type: "alarm", code: frame.payload.slice(0, -1), message: "LPKF event " + frame.payload });
+        void this.exec(this.dialect.abort()).catch(() => undefined);
+      }
     });
   }
 
@@ -137,7 +152,12 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
         if (status?.kind !== "status") throw new ToolError("precondition", "Invalid OS handshake reply");
         if (id?.kind !== "other" || id.text !== String(this.profile.rv21DeviceId))
           throw new ToolError("precondition", `LPKF RV21 device ID mismatch, expected ${this.profile.rv21DeviceId}`);
+        const shared = Object.entries(LPKF_MODELS).filter(([, row]) => row.rv21DeviceId === this.profile.rv21DeviceId).map(([name]) => name);
+        if (shared.length > 1) {
+          this.emit({ type: "message", level: "warn", text: "LPKF device ID " + this.profile.rv21DeviceId + " is shared by " + shared.join(", ") + "; using the selected " + this.opts.model + " envelope" });
+        }
       }
+      this.machineEvent = null;
       this.connected = true;
       this.machineInfo = {
         driver: this.id,
@@ -255,6 +275,19 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
     const e = tokens.find((t) => t.kind === "error");
     if (e && e.kind === "error") throw smcu4Error(e.code, commands.join(";").slice(0, 80));
     return tokens;
+  }
+
+
+  private assertNoMachineFault(): void {
+    if (this.machineEvent) {
+      const event = this.machineEvent;
+      throw new ToolError("precondition", "LPKF: stopped on machine event " + event);
+    }
+    const last = this.link.lastHeartbeatAt;
+    if (this.dialect.mode === "numbered" && this.opts.heartbeatTimeoutMs > 0 && last !== null &&
+        Date.now() - last > this.opts.heartbeatTimeoutMs) {
+      throw new ToolError("unavailable", "LPKF: heartbeat lost");
+    }
   }
 
   private recordError(code: number): void {
@@ -456,6 +489,7 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
       if (opts.jobId) this.emit({ type: "progress", jobId: opts.jobId, fraction });
     };
     const checkErrors = () => {
+      this.assertNoMachineFault();
       const fresh = this.errorLog.slice(errBase);
       if (fresh.length) throw smcu4Error(fresh[0]!, "during job");
     };
@@ -479,6 +513,7 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
       };
       for (const line of lines) {
         throwIfAborted(signal);
+        checkErrors();
         for (const step of tr.translate(line)) {
           if (step.kind === "cmd") {
             const len = step.command.length + 1;

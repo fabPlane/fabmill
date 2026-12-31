@@ -3,7 +3,6 @@
  * --serial <path>. Real hardware (tcp/serial) needs --allow-hardware.
  */
 import { assertHardwareAllowed, ToolError, type MachineDriver, type Transport } from "@fab-mill/core";
-import { createSmcu4ObservedDialect } from "@fab-mill/driver-lpkf";
 import { createSimulator, type SimProtocol, type Simulator } from "@fab-mill/simulator";
 import { createSerialTransport, createTcpTransport } from "@fab-mill/transport-serial";
 import { createCliRegistry } from "./registry";
@@ -11,7 +10,6 @@ import { createCliRegistry } from "./registry";
 export interface ConnectFlags {
   driver?: string;
   model?: string;
-  observed?: boolean;
   sim?: string;
   protocol?: string;
   tcp?: string;
@@ -50,6 +48,8 @@ export async function openConnection(flags: ConnectFlags): Promise<Connection> {
     throw new ToolError("invalid_args", "Model and preset disagree");
   if (model && driverId.startsWith("lpkf") && (driverId === "lpkf-smcu2") !== (model === "S62"))
     throw new ToolError("invalid_args", "Use lpkf-smcu2 for S62 and lpkf for SMCU4");
+  if (hardware && driverId.startsWith("lpkf") && !flags.model)
+    throw new ToolError("invalid_args", "LPKF hardware requires --model S62|S63|S64|S103|S104");
   const factory = createCliRegistry().get(driverId);
   let transport: Transport;
   let sim: Simulator | null = null;
@@ -72,8 +72,6 @@ export async function openConnection(flags: ConnectFlags): Promise<Connection> {
   const driver = factory.create(transport, {
     ...(driverId === "grbl" ? { pollIntervalMs: 0 } : {}),
     ...(driverId.startsWith("lpkf") && model ? { model } : {}),
-    ...(driverId === "lpkf" && (inferred || flags.observed)
-      ? { dialect: createSmcu4ObservedDialect(model ?? "S63") } : {}),
   });
   try {
     await driver.connect();

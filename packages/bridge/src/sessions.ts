@@ -14,7 +14,7 @@ import {
   type Transport,
 } from "@fab-mill/core";
 import type { ConnectRequest, DriverEvent, MachineEvent, SessionInfo } from "@fab-mill/protocol";
-import { createSmcu4ObservedDialect, provisionalSmcu2Dialect } from "@fab-mill/driver-lpkf";
+import { provisionalSmcu2Dialect } from "@fab-mill/driver-lpkf";
 import { createSimulator, getPreset, type Simulator, type SimProtocol } from "@fab-mill/simulator";
 import { createSerialTransport, createTcpTransport } from "@fab-mill/transport-serial";
 import type { MachineSession, SessionStore } from "./services";
@@ -124,10 +124,16 @@ export class SessionManager implements SessionStore {
     try {
       assertHardwareAllowed(transport, req.allowHardware);
       await transport.open();
-      const model = req.driver === "lpkf" && req.transport.kind === "simulator"
+      const presetModel = req.driver === "lpkf" && req.transport.kind === "simulator"
         ? simulator?.machine.preset.lpkfModel : undefined;
+      if (req.model && presetModel && req.model !== presetModel)
+        throw new ToolError("invalid_args", "Model and simulator preset disagree");
+      const model = req.model ?? presetModel;
+      if (req.driver === "lpkf" && req.transport.kind !== "simulator" && !model)
+        throw new ToolError("invalid_args", "LPKF hardware requires model S62|S63|S64|S103|S104");
       driver = factory.create(transport, model ? {
-        model, dialect: model === "S62" ? provisionalSmcu2Dialect : createSmcu4ObservedDialect(model),
+        model,
+        ...(model === "S62" ? { dialect: provisionalSmcu2Dialect } : {}),
       } : {});
       const entryRef: { entry: Entry | null } = { entry: null };
       cleanup.push(

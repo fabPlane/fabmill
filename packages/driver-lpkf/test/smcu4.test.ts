@@ -1,18 +1,17 @@
 import { createVirtualPair } from "@fab-mill/core";
-import { Smcu4Link, createSmcu4ObservedDialect } from "../src";
+import { Smcu4Link, createSmcu4Dialect } from "../src";
 
 import { describe, expect, test } from "bun:test";
-import { classifyObservedReply, observedCommandId } from "../src/s63-observed";
+import { classifySmcu4Reply, smcu4CommandId } from "../src/smcu4";
 import { decodeTelegram, encodeTelegram, TelegramStreamDecoder, type Smcu4Telegram } from "../src/telegram";
 
-// Synthetic non-machine test values; reset/control frames were observed from
-// the CircuitPro PM 2.3 host using the virtual S63 (not physical hardware).
+// Synthetic test values for numbered SMCU4 exchanges.
 const request: Smcu4Telegram = { f1: 9, f2: 0, flags: 0, payload: "FFOS;" };
 const ack: Smcu4Telegram = { f1: 3, f2: 9, flags: 2, payload: "" };
 const response: Smcu4Telegram = { f1: 4, f2: 9, flags: 0, payload: "FF0;" };
 
-describe("observed S63 host exchange (offline)", () => {
-  test("observed initial control frames round-trip byte for byte", () => {
+describe("numbered SMCU4 exchange (offline)", () => {
+  test("initial control frames round-trip byte for byte", () => {
     for (const raw of ["#C70125DF00000400\r", "#1B64DF5C06001000\r"]) {
       const result = decodeTelegram(raw);
       expect(result.ok).toBe(true);
@@ -20,28 +19,28 @@ describe("observed S63 host exchange (offline)", () => {
     }
   });
   test("transport ACK is not a completion; matching numbered data is", () => {
-    expect(classifyObservedReply(request, ack, false)).toEqual({ kind: "transport-ack" });
-    expect(classifyObservedReply(request, response, false)).toEqual({ kind: "unrelated" });
-    expect(classifyObservedReply(request, response, true)).toEqual({ kind: "completion", result: "0" });
-    expect(classifyObservedReply(request, { ...response, payload: "FFE9;" }, true))
+    expect(classifySmcu4Reply(request, ack, false)).toEqual({ kind: "transport-ack" });
+    expect(classifySmcu4Reply(request, response, false)).toEqual({ kind: "unrelated" });
+    expect(classifySmcu4Reply(request, response, true)).toEqual({ kind: "completion", result: "0" });
+    expect(classifySmcu4Reply(request, { ...response, payload: "FFE9;" }, true))
       .toEqual({ kind: "completion", result: "E9" });
   });
   test("slot and command identifier roll independently; stale/wrong replies are ignored", () => {
     const next = { ...request, f1: 0, payload: "00OS;" };
-    expect(observedCommandId(request)).toBe("FF");
-    expect(observedCommandId(next)).toBe("00");
-    expect(classifyObservedReply(next, response, true)).toEqual({ kind: "unrelated" });
-    expect(classifyObservedReply(next, { ...response, f2: 0 }, true)).toEqual({ kind: "unrelated" });
-    expect(classifyObservedReply(next, { ...response, f2: 0, payload: "000;" }, true))
+    expect(smcu4CommandId(request)).toBe("FF");
+    expect(smcu4CommandId(next)).toBe("00");
+    expect(classifySmcu4Reply(next, response, true)).toEqual({ kind: "unrelated" });
+    expect(classifySmcu4Reply(next, { ...response, f2: 0 }, true)).toEqual({ kind: "unrelated" });
+    expect(classifySmcu4Reply(next, { ...response, f2: 0, payload: "000;" }, true))
       .toEqual({ kind: "completion", result: "0" });
   });
   test("malformed commands, multi-token or nonempty ACKs are not accepted", () => {
     for (const payload of ["OS;", "ffOS;", "FFOS;OS;", "FFOS", "FF OS;"]) {
-      expect(observedCommandId({ ...request, payload })).toBeUndefined();
+      expect(smcu4CommandId({ ...request, payload })).toBeUndefined();
     }
-    expect(classifyObservedReply(request, { ...ack, payload: "FFE0;" }, true)).toEqual({ kind: "unrelated" });
-    expect(classifyObservedReply(request, { ...response, payload: "FFE0;FF0;" }, true)).toEqual({ kind: "unrelated" });
-    expect(classifyObservedReply(request, { ...response, f1: 10 }, true)).toEqual({ kind: "unrelated" });
+    expect(classifySmcu4Reply(request, { ...ack, payload: "FFE0;" }, true)).toEqual({ kind: "unrelated" });
+    expect(classifySmcu4Reply(request, { ...response, payload: "FFE0;FF0;" }, true)).toEqual({ kind: "unrelated" });
+    expect(classifySmcu4Reply(request, { ...response, f1: 10 }, true)).toEqual({ kind: "unrelated" });
   });
   test("fragmented ACK/completion decode and corrupted reply stays rejected", () => {
     const a = encodeTelegram(ack);
@@ -57,7 +56,7 @@ describe("observed S63 host exchange (offline)", () => {
 
 test("live link requires matching ACK and completion across unsolicited traffic", async () => {
   const [host, peer] = createVirtualPair();
-  const link = new Smcu4Link(host, createSmcu4ObservedDialect("S63"), 200);
+  const link = new Smcu4Link(host, createSmcu4Dialect("S63"), 200);
   link.start();
   const events: string[] = [];
   link.onUnsolicited(t => { if (t.flags === 128) events.push(t.payload); });
