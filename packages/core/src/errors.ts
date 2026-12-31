@@ -28,6 +28,11 @@ export function isToolError(err: unknown): err is ToolError {
   return err instanceof ToolError;
 }
 
+/** True when a stop was sent but not confirmed, so the outcome must not be shown as a cancellation. */
+export function isStopUnconfirmed(err: unknown): boolean {
+  return err instanceof ToolError && (err.details as { stopUnconfirmed?: unknown } | null | undefined)?.stopUnconfirmed === true;
+}
+
 /** Normalise anything thrown into a ToolError (unknown errors become "internal"). */
 export function toToolError(err: unknown): ToolError {
   if (err instanceof ToolError) return err;

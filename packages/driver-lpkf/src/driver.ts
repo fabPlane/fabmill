@@ -2,6 +2,7 @@
 import {
   BaseDriver,
   ToolError,
+  isStopUnconfirmed,
   assertPointWithinTravel,
   assertProgramWithinLimits,
   sleep,
@@ -47,6 +48,10 @@ export interface LpkfDriverOptions {
   heartbeatTimeoutMs?: number;
 }
 
+/** Commands still allowed after a fault: queries, stop, clear and spindle-off. Everything else could
+ * move the machine or start the spindle. */
+const SAFE_AFTER_FAULT = /^(OS|OI|!ON\d*|!RD[\d,]*|!RV\d*|!KA\d+|!ST|!CB|!RM0|!EM0)$/;
+
 interface RawStatus {
   bits: Smcu4StatusBits;
   mpos: Vec3;
@@ -68,8 +73,8 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   private lastPosition: Vec3 = { x: 0, y: 0, z: 0 };
   /** Every E<n> seen in any reply, in arrival order. */
   private readonly errorLog: number[] = [];
-  /** Unrecognised machine event payload, if one arrived. */
-  private machineEvent: string | null = null;
+  /** Machine event or unconfirmed stop. Blocks everything but SAFE_AFTER_FAULT until reconnect. */
+  private fault: ToolError | null = null;
   /** Bumped by every stop; a running job ends when it changes. */
   private stopCount = 0;
   /** Alarm bit of the last status word. */
@@ -131,7 +136,7 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
     this.link = new Smcu4Link(transport, this.dialect, this.opts.ackTimeoutMs, this.opts.completionTimeoutMs);
     this.link.onUnsolicited((frame) => {
       if (frame.flags === 0x80 && /^E-?\d+;$/.test(frame.payload)) {
-        this.machineEvent = frame.payload;
+        this.latch(this.eventError(frame.payload));
         this.emit({ type: "alarm", code: frame.payload.slice(0, -1), message: "LPKF event " + frame.payload });
         if (this.connected) void this.stopMachine(this.eventError(frame.payload)).catch(() => undefined);
       }
@@ -150,6 +155,7 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   async connect(opts: { signal?: AbortSignal } = {}): Promise<MachineInfo> {
     if (!this.transport.isOpen) await this.transport.open();
     this.link.start();
+    this.fault = null; // an event during the handshake below latches again
     try {
       if (this.opts.resetOnConnect) await this.dialect.resetPulse(this.transport);
       throwIfAborted(opts.signal);
@@ -165,7 +171,6 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
           this.emit({ type: "message", level: "warn", text: "LPKF device ID " + this.profile.rv21DeviceId + " is shared by " + shared.join(", ") + "; using the selected " + this.opts.model + " envelope" });
         }
       }
-      this.machineEvent = null;
       this.connected = true;
       this.machineInfo = {
         driver: this.id,
@@ -283,10 +288,14 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   }
 
   private async send(commands: string[]): Promise<Smcu4Reply[]> {
+    const gated = commands.some((c) => !SAFE_AFTER_FAULT.test(c.replace(/[\s;]/g, "")));
+    // Do not queue behind a stop whose outcome is unknown: wait, then check for a fault.
+    if (gated && this.stopping) await this.stopping.catch(() => undefined);
     const tokens: Smcu4Reply[] = [];
     const stops = this.stopCount;
     for (const payload of this.payloads(commands)) {
       if (this.stopCount !== stops) throw new ToolError("cancelled", "LPKF: stopped");
+      if (gated && this.connected) this.assertNoMachineFault();
       const r = await this.link.request(payload);
       for (const t of r.tokens) {
         if (t.kind === "error") this.recordError(t.code);
@@ -309,6 +318,11 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
     return new ToolError("precondition", `LPKF: stopped on machine event ${event} Reconnect to clear it.`);
   }
 
+  /** An unconfirmed stop is the worse fault, so an event never replaces it. */
+  private latch(fault: ToolError): void {
+    if (!isStopUnconfirmed(this.fault)) this.fault = fault;
+  }
+
   private heartbeatLost(): boolean {
     const last = this.link.lastHeartbeatAt;
     return this.dialect.mode === "numbered" && this.opts.heartbeatTimeoutMs > 0 && last !== null &&
@@ -316,7 +330,7 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   }
 
   private assertNoMachineFault(): void {
-    if (this.machineEvent) throw this.eventError(this.machineEvent);
+    if (this.fault) throw this.fault;
     if (this.heartbeatLost()) throw new ToolError("unavailable", "LPKF: heartbeat lost");
   }
 
@@ -334,11 +348,25 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
   private async sendStop(reason: ToolError, keepAlarm: boolean): Promise<void> {
     this.stopCount++;
     const commands = [...(keepAlarm ? this.dialect.feedHold() : this.dialect.abort()), ...this.dialect.spindle(0)];
-    const replies = await this.link.preempt(this.payloads(commands), reason);
-    this.spindleRpm = 0;
-    const errors = replies.flatMap((r) => r.tokens).filter((t) => t.kind === "error");
-    for (const e of errors) this.recordError(e.code);
-    if (errors[0]) throw smcu4Error(errors[0].code, "stop");
+    try {
+      const replies = await this.link.preempt(this.payloads(commands), reason);
+      const errors = replies.flatMap((r) => r.tokens).filter((t) => t.kind === "error");
+      for (const e of errors) this.recordError(e.code);
+      // Alarm codes (100 and up) report that motion was cut short; lower ones refuse the command.
+      const refused = errors.find((e) => e.code < 100);
+      if (refused) throw smcu4Error(refused.code, "stop refused");
+      this.spindleRpm = 0;
+    } catch (e) {
+      const fault = new ToolError(
+        "unavailable",
+        `LPKF: stop not confirmed, the machine may still be moving with the spindle on. ` +
+          `Make it safe at the machine, then reconnect. (${(e as Error).message})`,
+        { stopUnconfirmed: true },
+      );
+      this.latch(fault);
+      this.emit({ type: "alarm", code: "STOP_UNCONFIRMED", message: fault.message });
+      throw fault;
+    }
   }
 
   /** Track an action that may move the machine, so disconnect() knows to stop it. */
@@ -350,6 +378,12 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
       // An action cut short by a stop must not look finished.
       if (this.stopCount !== stops && !reportsStop) throw new ToolError("cancelled", "LPKF: stopped");
       return result;
+    } catch (err) {
+      if (this.stopCount !== stops) {
+        await this.stopping?.catch(() => undefined);
+        if (isStopUnconfirmed(this.fault)) throw this.fault;
+      }
+      throw err;
     } finally {
       this.activeOps--;
     }
@@ -396,7 +430,7 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
     const { bits, mpos } = await this.rawStatus();
     const o = this.origin;
     const status: MachineStatus = {
-      state: bits.alarm ? "alarm" : bits.busy ? "run" : "idle",
+      state: bits.alarm || this.fault ? "alarm" : bits.busy ? "run" : "idle",
       rawState: `OS${bits.raw}`,
       mpos,
       wpos: { x: mpos.x - o.x, y: mpos.y - o.y, z: mpos.z - o.z },
@@ -404,7 +438,8 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
       spindleRpm: bits.spindle ? this.spindleRpm : 0,
       tool: this.currentTool,
       outputs: { vacuum: bits.vacuum },
-      ...(bits.alarm ? { alarm: "controller reports an error/alarm state [U]" } : {}),
+      ...(this.fault ? { alarm: this.fault.message }
+        : bits.alarm ? { alarm: "controller reports an error/alarm state [U]" } : {}),
     };
     this.emit({ type: "status", status });
     return status;
@@ -545,6 +580,7 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
 
   private async streamProgram(lines: string[], opts: RunOptions): Promise<JobResult> {
     this.assertConnected();
+    this.assertNoMachineFault();
     const started = Date.now();
     // Pre-flight 1: every line must translate (unsupported codes fail before anything is sent).
     const dry = this.translator(this.lastPosition, opts.skipLimitCheck);
@@ -630,13 +666,17 @@ export class LpkfDriver extends BaseDriver implements MachineDriver {
     // command, an alarm, no reply) still needs one, or the spindle would be left running.
     if (this.stopCount !== stopsBefore) {
       await this.stopping?.catch(() => undefined);
-      this.spindleRpm = 0;
-    } else if (cancelled || (errors.length > 0 && this.transport.isOpen)) {
+    } else if (cancelled || errors.length > 0) {
       const alarm = this.alarmActive || this.errorLog.slice(errBase).some((code) => code >= 100);
       await this.stopMachine(new ToolError("cancelled", "LPKF: stopped"), !cancelled && alarm).catch(() => undefined);
-      this.spindleRpm = 0;
     }
-    return { ok: errors.length === 0 && !cancelled, linesSent: sent, linesTotal: total, errors, cancelled, durationMs: Date.now() - started };
+    // A cancellation the machine did not confirm is a failure, not a cancellation.
+    const stopUnconfirmed = isStopUnconfirmed(this.fault);
+    if (stopUnconfirmed) {
+      cancelled = false;
+      errors.push(this.fault!.message);
+    } else if (this.stopCount !== stopsBefore) this.spindleRpm = 0;
+    return { ok: errors.length === 0 && !cancelled, linesSent: sent, linesTotal: total, errors, cancelled, ...(stopUnconfirmed ? { stopUnconfirmed } : {}), durationMs: Date.now() - started };
   }
 }
 

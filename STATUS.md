@@ -85,6 +85,10 @@ suitable work origin and tool offsets. Probing and autolevelling are unsupported
 Hardware requires `--allow-hardware`. Select `--driver lpkf-smcu2` for S62 or
 `--driver lpkf --model S103 ` for the numbered dialect on S103.
 
+A machine event, or a stop the controller does not confirm, blocks jobs, manual motion,
+spindle start and raw commands until you reconnect. Status, stop, clear and spindle-off
+stay available. A cancelled job whose stop is not confirmed is reported as failed.
+
 ### Legacy provisional SMCU4 defaults
 
 | Item | Spec label | Implementation |

@@ -3,7 +3,7 @@ import { createVirtualPair } from "@fab-mill/core";
 import { LpkfDriver, LpkfSmcu2Driver, decodeTelegram, encodeTelegram, type LpkfDriverOptions } from "../src";
 
 /** Numbered controller driven by the test: `onMove` decides whether a PA completes. */
-async function controller(onMove: (n: number) => "complete" | "stall" | `E${number};`, options: LpkfDriverOptions = {}) {
+async function controller(onMove: (n: number) => "complete" | "stall" | `E${number};`, options: LpkfDriverOptions = {}, stopReply: "confirm" | "silent" | "ack-only" | "refuse" = "confirm") {
   const [host, peer] = createVirtualPair();
   const sent: string[] = [];
   const acks: number[] = [];
@@ -31,7 +31,14 @@ async function controller(onMove: (n: number) => "complete" | "stall" | `E${numb
       const id = t.payload.slice(0, 2);
       const command = t.payload.slice(2);
       sent.push(command);
+      const stop = command === "!ST;";
+      if (stop && stopReply === "silent") continue;
       reply(t.f1, 2);
+      if (stop && stopReply === "ack-only") continue;
+      if (stop && stopReply === "refuse") {
+        reply(t.f1, 0, id + "E1;");
+        continue;
+      }
       const result = command === "OS;" ? "0;" : command === "!RV21;" ? "2;" : command.startsWith("!ON") ? "0;" : "E0;";
       const complete = (r = result) => reply(t.f1, 0, id + r);
       const move = command.startsWith("PA") ? onMove(++moves) : "complete";
@@ -162,4 +169,71 @@ test("S62: a stop is sent past a pending move and stays in step with late replie
   expect(sent.slice(sent.indexOf("!ST;"))).toEqual(STOP);
   expect((await driver.status()).mpos).toEqual({ x: 0, y: 1, z: -2 });
   await driver.disconnect();
+});
+
+/** Every entry point that can move the machine or start the spindle. */
+const blocked = (d: LpkfDriver): Record<string, () => Promise<unknown>> => ({
+  jog: () => d.jog({ mode: "relative", x: 1, feed: 300 }),
+  home: () => d.home(),
+  toolChange: () => d.toolChange(1),
+  spindle: () => d.spindle(10000),
+  resume: () => d.resume(),
+  output: () => d.setOutput("vacuum", true),
+  program: () => d.runProgram(["G0 X5"]),
+  "raw move": () => d.sendCommand("PA1000,1000"),
+  "raw spindle": () => d.sendCommand("!RM30"),
+  "raw move after a query": () => d.sendCommand("OS;PA1000,1000"),
+});
+
+async function expectLatched(c: Awaited<ReturnType<typeof controller>>, message: RegExp) {
+  const before = c.sent.length;
+  for (const [name, action] of Object.entries(blocked(c.driver))) {
+    const error = await within(action()).then(() => `${name} was allowed`, (e: Error) => e.message);
+    expect(error).toMatch(message);
+  }
+  expect(c.sent.slice(before).filter((s) => !/^(OS|!ON\d);$/.test(s))).toEqual([]);
+  // Status, stop, clear and spindle-off stay available, and do not release the latch.
+  expect(await c.driver.status()).toMatchObject({ state: "alarm", alarm: expect.stringMatching(message) });
+  await c.driver.spindle(0);
+  await c.driver.unlock();
+  await expect(c.driver.spindle(10000)).rejects.toThrow(message);
+}
+
+test("an event while idle blocks manual motion and spindle start until reconnect", async () => {
+  const c = await controller(() => "complete");
+  c.event();
+  await until(() => c.sent.includes("!RM0;"));
+  await expectLatched(c, /machine event E7;/);
+  await c.driver.disconnect();
+  await c.driver.connect();
+  await c.driver.spindle(10000);
+  expect(c.sent.at(-1)).toBe("!RM10;");
+  await c.driver.disconnect();
+});
+
+for (const mode of ["silent", "ack-only", "refuse"] as const) {
+  test(`cancelling with an unconfirmed stop (${mode}) is a failure and latches`, async () => {
+    const c = await controller(() => "stall", { ackTimeoutMs: 60 }, mode);
+    const alarms: string[] = [];
+    c.driver.onEvent((e) => { if (e.type === "alarm") alarms.push(e.code); });
+    const ac = new AbortController();
+    const run = c.driver.runProgram(MOVES, { signal: ac.signal });
+    await until(() => c.sent.some((s) => s.startsWith("PA")));
+    ac.abort();
+    const jog = c.driver.jog({ mode: "relative", x: 1, feed: 300 }).then(() => "allowed", (e: Error) => e.message);
+    const result = await within(run);
+    expect(result).toMatchObject({ ok: false, cancelled: false, stopUnconfirmed: true });
+    expect(result.errors.join()).toMatch(/stop not confirmed/);
+    expect(await within(jog)).toMatch(/stop not confirmed/); // requested while the stop was pending
+    expect(alarms).toContain("STOP_UNCONFIRMED");
+    expect(c.afterStop()).toEqual(STOP);
+    await expectLatched(c, /stop not confirmed/);
+    await within(c.driver.disconnect());
+  });
+}
+
+test("abort() rejects when the stop is not confirmed", async () => {
+  const c = await controller(() => "complete", { ackTimeoutMs: 60 }, "silent");
+  await expect(within(c.driver.abort())).rejects.toThrow(/stop not confirmed/);
+  await c.driver.disconnect();
 });

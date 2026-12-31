@@ -4,7 +4,7 @@
  * localOnly + destructiveHint so paired phones / relays can never move a spindle.
  */
 import { z } from "zod/v4";
-import { defineTool, ToolError, toToolError, type JobRecord, type RunProgress } from "@fab-mill/core";
+import { defineTool, ToolError, isStopUnconfirmed, toToolError, type JobRecord, type RunProgress } from "@fab-mill/core";
 import {
   ConnectRequestSchema,
   OutputNameSchema,
@@ -341,6 +341,9 @@ export const machineRunGcode = defineTool({
               });
             },
           });
+          if (result.stopUnconfirmed) {
+            throw new ToolError("unavailable", `job failed: ${result.errors.join("; ")}`, result);
+          }
           if (result.cancelled || ctx.signal.aborted) {
             throw new ToolError("cancelled", "job cancelled", result);
           }
@@ -355,7 +358,7 @@ export const machineRunGcode = defineTool({
           return result;
         } catch (err) {
           const te = toToolError(err);
-          const phase = te.code === "cancelled" || ctx.signal.aborted ? "cancelled" : "failed";
+          const phase = !isStopUnconfirmed(te) && (te.code === "cancelled" || ctx.signal.aborted) ? "cancelled" : "failed";
           publish({ type: "machine.job", sessionId: sid, jobId, phase, error: te.message });
           throw te;
         } finally {
