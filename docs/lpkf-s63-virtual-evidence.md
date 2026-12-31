@@ -51,3 +51,39 @@ This PR does not send commands, alter the existing driver's motion behavior,
 change a hardware safety setting or authorize use on a physical machine.
 Raw captures and actual board coordinates are not included here; the test
 fixtures use small synthetic read-only exchanges and two host control frames.
+
+### Offline numbered-exchange replay
+
+The replay checker (`s63-virtual-replay.ts`) checks a second layer beyond CRC:
+numbered requests, a matching transport ACK, a matching numbered result, and
+the host's separate acknowledgement of that result. It rejects truncation,
+wrong command ID/slot, premature completion, and reply-slot reuse. It has no
+transport dependency or ability to send any command to a machine.
+
+| Captured job | Completed numbered exchanges | Host result acknowledgements | Max delayed host ACKs |
+| --- | ---: | ---: | ---: |
+| SmartKnob | 9,064 | 9,064 | 5 |
+| HackRF One | 48,121 | 48,121 | 5 |
+| Corne (aborted) | 1,346 | 1,346 | 5 |
+
+All 58,531 numbered exchanges and 58,531 host acknowledgements across these
+three private captures replay successfully. Corne also has six unclassified
+control frames; their semantics are not verified. Completing every numbered
+exchange does not imply the machining job succeeded (Corne was aborted).
+
+Both earlier initialization sessions are deliberately rejected at a flash-write
+payload containing whitespace. The compact single-token matcher does not yet
+support opaque flash data; no flash-write behavior should be implemented or
+inferred from the emulator. Full handshake, watchdog and reset semantics remain
+unverified. The public unit tests use only synthetic query/control exchanges.
+
+To repeat the check with your own authorized virtual capture (JSONL records
+containing `dir` and `raw`), run:
+
+```sh
+bun run scripts/replay-s63.ts /path/to/local-capture.jsonl
+```
+
+The command outputs counts, not raw commands or reply data. It exits nonzero
+for malformed or incomplete numbered exchanges. It sends nothing over USB,
+serial or network and should not be used as a machine readiness check.
